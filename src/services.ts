@@ -74,16 +74,15 @@ export interface EvmCardServiceOptions {
 	}): Promise<EvmSwapRoute>;
 }
 
-// Program IDs and types are independent, immutable fields in the backend catalog.
-const contractTypeByProgram = new Map<string, string>([
-	["carbon-intl", "reloadable"],
-	["carbon-regional-na", "reloadable"],
-	["carbon-regional-uk", "reloadable"],
-	["carbon-regional-eea", "reloadable"],
-	["silver-regional-na", "non_reloadable"],
-	["silver-regional-uk", "non_reloadable"],
-	["silver-regional-eea", "non_reloadable"],
-]);
+function contractTypeForProgram(programId: string) {
+	if (typeof programId !== "string" || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(programId))
+		throw new Error("Invalid card program ID on the partner intent");
+	const segments = programId.split("-");
+	const carbon = segments.includes("carbon");
+	const silver = segments.includes("silver");
+	if (carbon === silver) throw new Error("Card program ID must identify either Silver or Carbon");
+	return carbon ? "reloadable" : "non_reloadable";
+}
 
 export interface EvmCardPurchase {
 	intent: {
@@ -163,8 +162,7 @@ export class ZebecCardEvmService {
 			auth.intentId !== intent.intentId
 		)
 			throw new Error("Expected a pending intent with its EVM fee authorization");
-		const contractCardType = contractTypeByProgram.get(intent.cardProgram);
-		if (!contractCardType) throw new Error("Unsupported card program ID on the partner intent");
+		const contractCardType = contractTypeForProgram(intent.cardProgram);
 		if (!this.signer.provider) throw new Error("A connected wallet is required");
 		const network = await this.signer.provider.getNetwork();
 		const chainId = parseSupportedChain(Number(network.chainId));

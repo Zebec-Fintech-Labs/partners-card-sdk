@@ -124,7 +124,7 @@ describe("EVM signed card purchases", () => {
 			intent: {
 				status: "PENDING",
 				intentId: "intent",
-				cardProgram: "carbon-intl",
+				cardProgram: "new-region-carbon",
 				feeAuthorization: auth,
 			},
 			route,
@@ -171,7 +171,7 @@ describe("EVM signed card purchases", () => {
 	for (const swap of [false, true])
 		it("uses the selected Silver issuance program for " + (swap ? "swap" : "direct"), async () => {
 			const input = await purchase(swap);
-			input.intent.cardProgram = "silver-regional-na";
+			input.intent.cardProgram = "new-silver-program";
 			await service.purchaseCard(input);
 			assert.equal(calls[1].at(-4), "non_reloadable");
 		});
@@ -245,7 +245,9 @@ describe("EVM signed card purchases", () => {
 		["wrong route amount", (p) => (p.route.description.amount += 1n)],
 		["missing program", (p) => delete p.intent.cardProgram],
 		["empty program id", (p) => (p.intent.cardProgram = "")],
-		["unknown program with familiar prefix", (p) => (p.intent.cardProgram = "carbon-unlisted")],
+		["untyped program", (p) => (p.intent.cardProgram = "regional-new")],
+		["ambiguous program", (p) => (p.intent.cardProgram = "silver-carbon")],
+		["partial type match", (p) => (p.intent.cardProgram = "silverware")],
 		[
 			"old object response",
 			(p) => (p.intent.cardProgram = { programId: "carbon-intl", type: "carbon" }),
