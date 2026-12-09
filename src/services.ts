@@ -3,11 +3,11 @@ import { ethers } from "ethers";
 import { ERC20__factory, ZebecCard__factory } from "./artifacts";
 import { parseSupportedChain, SupportedEvmChain } from "./chains";
 import { ZEBEC_CARD_ADDRESS } from "./constants";
-import { isEmailValid } from "./utils";
 
 /** EVM fields consumed from a pending Partner API order intent. Amounts are base units. */
 export interface EvmFeeAuthorization {
 	scheme: "EVM_CARD_V2_EIP712";
+	recipientEmailHash: string;
 	messageLayout: "DIRECT_PAYMENT_V2" | "SWAP_AND_BUY_V2";
 	intentId: string;
 	chainId: string;
@@ -80,7 +80,6 @@ export interface EvmCardPurchase {
 		cardType: "silver" | "carbon";
 		feeAuthorization?: EvmFeeAuthorization;
 	};
-	email: string;
 	/** Optional precomputed route. Otherwise the configured resolver supplies the swap route. */
 	route?: EvmSwapRoute;
 	/** Wrap the missing source-token balance using native currency. */
@@ -140,7 +139,6 @@ export class ZebecCardEvmService {
 	/** Returns the submitted transaction immediately so the intent can be recovered by hash. */
 	async purchaseCard({
 		intent,
-		email,
 		route: suppliedRoute,
 		wrapNative,
 		swapValueWei = 0n,
@@ -153,8 +151,12 @@ export class ZebecCardEvmService {
 			auth.intentId !== intent.intentId
 		)
 			throw new Error("Expected a pending intent with its EVM fee authorization");
-		if (!isEmailValid(email) || !["silver", "carbon"].includes(cardType))
-			throw new Error("Invalid card type or recipient email");
+		if (!["silver", "carbon"].includes(cardType)) throw new Error("Invalid intent card type");
+		if (
+			typeof auth.recipientEmailHash !== "string" ||
+			!/^[0-9a-f]{64}$/.test(auth.recipientEmailHash)
+		)
+			throw new Error("Invalid intent recipient email hash");
 		if (!this.signer.provider) throw new Error("A connected wallet is required");
 		const network = await this.signer.provider.getNetwork();
 		const chainId = parseSupportedChain(Number(network.chainId));
@@ -263,7 +265,7 @@ export class ZebecCardEvmService {
 		}
 		assertFresh(validUntil);
 		const contractCardType = cardType === "carbon" ? "reloadable" : "non_reloadable";
-		const emailHash = ethers.sha256(ethers.toUtf8Bytes(email)).slice(2);
+		const emailHash = auth.recipientEmailHash;
 		const args = [feeAmount, validUntil, contractCardType, emailHash, signature] as const;
 		return route
 			? card.swapAndBuyV2(route.executor, route.description, route.routeData, ...args, {

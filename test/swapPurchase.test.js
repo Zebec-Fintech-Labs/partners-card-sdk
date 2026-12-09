@@ -87,6 +87,7 @@ describe("EVM signed card purchases", () => {
 		);
 		const auth = {
 			scheme: "EVM_CARD_V2_EIP712",
+			recipientEmailHash: ethers.sha256(ethers.toUtf8Bytes("CardHolder@example.org")).slice(2),
 			messageLayout: swap ? "SWAP_AND_BUY_V2" : "DIRECT_PAYMENT_V2",
 			intentId: "intent",
 			chainId: String(chainId),
@@ -121,7 +122,6 @@ describe("EVM signed card purchases", () => {
 			: undefined;
 		return {
 			intent: { status: "PENDING", cardType: "carbon", intentId: "intent", feeAuthorization: auth },
-			email: "partner@example.org",
 			route,
 		};
 	}
@@ -209,7 +209,7 @@ describe("EVM signed card purchases", () => {
 					10000n,
 					BigInt(auth.signatureData.validUntil),
 					"reloadable",
-					ethers.sha256(ethers.toUtf8Bytes(params.email)).slice(2),
+					auth.recipientEmailHash,
 					auth.signatureData.signature,
 				]);
 			},
@@ -231,6 +231,11 @@ describe("EVM signed card purchases", () => {
 		["wrong route amount", (p) => (p.route.description.amount += 1n)],
 		["missing intent card type", (p) => delete p.intent.cardType],
 		["unknown intent card type", (p) => (p.intent.cardType = "unrecognized")],
+		["missing recipient digest", (p) => delete p.intent.feeAuthorization.recipientEmailHash],
+		[
+			"malformed recipient digest",
+			(p) => (p.intent.feeAuthorization.recipientEmailHash = "0x1234"),
+		],
 		["missing route", (p) => delete p.route],
 	])
 		it("rejects " + name + " before wallet writes", async () => {
