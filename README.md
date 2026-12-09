@@ -14,7 +14,7 @@ Use your authenticated Partner API client and your assigned API origin. Choose t
 
 1. Get the program and token from `GET /partner/v1/orders/{operation}/programs`. Request the quote from `GET /partner/v1/orders/{operation}/quote`.
 2. Have the funding wallet sign the quote's signing message. Submit the proof to `POST /partner/v1/orders/{operation}` and retain the returned intent ID.
-3. For a fee-authorized EVM payment, keep the pending intent and the quote returned for that order. The signer must be connected to the quoted chain. Partner credentials stay in your API client.
+3. For a fee-authorized EVM payment, pass the pending intent, including its `cardProgram`, to the SDK. The signer must be connected to the quoted chain. Partner credentials stay in your API client.
 
 ```ts
 import { ZebecCardEvmService } from "@zebec-network/partners-card-sdk";
@@ -24,9 +24,7 @@ const cards = new ZebecCardEvmService(signer, {
 	getProfile: () => partnerApi.getProfile(), // GET /partner/v1/profile (profile:read)
 	resolveSwapRoute: request => routingService.getExecutableRoute(request),
 });
-const tx = operation === "reload"
-	? await cards.purchaseCard({ intent, quote })
-	: await cards.purchaseCard({ intent, cardType: selectedCardType });
+const tx = await cards.purchaseCard({ intent });
 
 // These are application callbacks. Save the hash before waiting for a receipt.
 await payments.save(intent.intentId, tx.hash);
@@ -39,7 +37,7 @@ The confirmation endpoint is `POST /partner/v1/orders/{operation}/{intentId}/con
 
 ### Swap purchases
 
-Use the same purchase call for direct and swap payments. For a reload, pass the original quote: its cardId identifies a Carbon reload. For issuance, pass the selected program’s type (silver or carbon). Partner program IDs are opaque and the discovery response omits the type. The SDK hashes the email from the delegated profile using the contract’s SHA-256 encoding. You can reuse the existing authenticated profile response in the getProfile callback. The SDK verifies the signed message layout and automatically selects the contract method. A direct USDC authorization skips the route resolver. A swap authorization invokes it with the intent ID, chain, buyer, card proxy, token addresses, exact input and minimum USDC output in base units.
+Use the same purchase call for direct and swap payments. Both create and reload intents must include `cardProgram` with the stable `programId` and the catalog `type` (`silver` or `carbon`). The SDK maps the program type to the deployed v2 contract argument. Deploy the Partner API response change before using this version. The SDK hashes the email from the delegated profile using the contract’s SHA-256 encoding. You can reuse the existing authenticated profile response in the getProfile callback. The SDK verifies the signed message layout and automatically selects the contract method. A direct USDC authorization skips the route resolver. A swap authorization invokes it with the intent ID, chain, buyer, card proxy, token addresses, exact input and minimum USDC output in base units.
 
 In the example, `routingService` is your application's trusted route source. Its resolver returns an executable `EvmSwapRoute`. If your service supplies human-readable 1inch parameters, use `fromPartnerSwapParams(rawQuote.swapParams, sourceDecimals, settlementDecimals)` inside the resolver. The SDK validates the returned route before requesting approval. For an integration that already has an executable route, the optional `route` argument reuses it.
 

@@ -74,14 +74,16 @@ export interface EvmCardServiceOptions {
 	}): Promise<EvmSwapRoute>;
 }
 
-type PurchaseProgram =
-	| { cardType: "silver" | "carbon"; quote?: never }
-	| { quote: { cardId?: string }; cardType?: never };
+export interface PartnerIntentCardProgram {
+	programId: string;
+	type: "silver" | "carbon";
+}
 
-export type EvmCardPurchase = PurchaseProgram & {
+export interface EvmCardPurchase {
 	intent: {
 		intentId: string;
 		status: string;
+		cardProgram: PartnerIntentCardProgram;
 		feeAuthorization?: EvmFeeAuthorization;
 	};
 	/** Optional precomputed route. Otherwise the configured resolver supplies the swap route. */
@@ -90,7 +92,7 @@ export type EvmCardPurchase = PurchaseProgram & {
 	wrapNative?: boolean;
 	/** Additional native value explicitly required by a payable swap route, in wei. */
 	swapValueWei?: bigint;
-};
+}
 
 const uint = (name: string) => ({ name, type: "uint256" });
 const address = (name: string) => ({ name, type: "address" });
@@ -143,8 +145,6 @@ export class ZebecCardEvmService {
 	/** Returns the submitted transaction immediately so the intent can be recovered by hash. */
 	async purchaseCard({
 		intent,
-		quote,
-		cardType: issuedCardType,
 		route: suppliedRoute,
 		wrapNative,
 		swapValueWei = 0n,
@@ -157,16 +157,13 @@ export class ZebecCardEvmService {
 			auth.intentId !== intent.intentId
 		)
 			throw new Error("Expected a pending intent with its EVM fee authorization");
-		const cardType = quote === undefined ? issuedCardType : "carbon";
+		const program = intent.cardProgram;
 		if (
-			quote !== undefined &&
-			(issuedCardType !== undefined || typeof quote?.cardId !== "string" || !quote.cardId.trim())
+			typeof program?.programId !== "string" ||
+			!program.programId.trim() ||
+			(program.type !== "silver" && program.type !== "carbon")
 		)
-			throw new Error(
-				"Pass the original reload quote with its cardId, or the selected card type for issuance",
-			);
-		if (cardType !== "silver" && cardType !== "carbon")
-			throw new Error("Issuance requires a Silver or Carbon card type");
+			throw new Error("Expected a Silver or Carbon program on the partner intent");
 		if (!this.signer.provider) throw new Error("A connected wallet is required");
 		const network = await this.signer.provider.getNetwork();
 		const chainId = parseSupportedChain(Number(network.chainId));
@@ -279,7 +276,7 @@ export class ZebecCardEvmService {
 			await approval.wait();
 		}
 		assertFresh(validUntil);
-		const contractCardType = cardType === "carbon" ? "reloadable" : "non_reloadable";
+		const contractCardType = program.type === "carbon" ? "reloadable" : "non_reloadable";
 		const args = [feeAmount, validUntil, contractCardType, emailHash, signature] as const;
 		return route
 			? card.swapAndBuyV2(route.executor, route.description, route.routeData, ...args, {

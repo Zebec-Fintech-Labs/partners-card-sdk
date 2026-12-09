@@ -121,8 +121,12 @@ describe("EVM signed card purchases", () => {
 				)
 			: undefined;
 		return {
-			intent: { status: "PENDING", intentId: "intent", feeAuthorization: auth },
-			quote: { cardId: "owned-carbon-card" },
+			intent: {
+				status: "PENDING",
+				intentId: "intent",
+				cardProgram: { programId: "regional-product", type: "carbon" },
+				feeAuthorization: auth,
+			},
 			route,
 		};
 	}
@@ -167,8 +171,7 @@ describe("EVM signed card purchases", () => {
 	for (const swap of [false, true])
 		it("uses the selected Silver issuance program for " + (swap ? "swap" : "direct"), async () => {
 			const input = await purchase(swap);
-			delete input.quote;
-			input.cardType = "silver";
+			input.intent.cardProgram = { programId: "another-product", type: "silver" };
 			await service.purchaseCard(input);
 			assert.equal(calls[1].at(-4), "non_reloadable");
 		});
@@ -176,11 +179,6 @@ describe("EVM signed card purchases", () => {
 		const cards = new ZebecCardEvmService(signer, { getProfile: async () => ({}) });
 		await assert.rejects(cards.purchaseCard(await purchase(false)), /cardholder email/);
 		assert.deepEqual(calls, []);
-	});
-	it("supports new Carbon issuance without a reload quote", async () => {
-		const { quote, ...input } = await purchase(false);
-		await service.purchaseCard({ ...input, cardType: "carbon" });
-		assert.equal(calls[1].at(-4), "reloadable");
 	});
 	function bscTestnet(runtime) {
 		chainId = 97;
@@ -245,16 +243,9 @@ describe("EVM signed card purchases", () => {
 		["wrong recipient contract", (p) => (p.route.description.dstReceiver = token)],
 		["insufficient minimum output", (p) => (p.route.description.minReturnAmount -= 1n)],
 		["wrong route amount", (p) => (p.route.description.amount += 1n)],
-		["missing issuance card type", (p) => delete p.quote],
-		["empty reload quote", (p) => (p.quote = {})],
-		["conflicting program inputs", (p) => (p.cardType = "silver")],
-		[
-			"unknown issuance type",
-			(p) => {
-				delete p.quote;
-				p.cardType = "unknown";
-			},
-		],
+		["missing program", (p) => delete p.intent.cardProgram],
+		["empty program id", (p) => (p.intent.cardProgram.programId = "")],
+		["unsupported program type", (p) => (p.intent.cardProgram.type = "unknown")],
 		["missing route", (p) => delete p.route],
 	])
 		it("rejects " + name + " before wallet writes", async () => {
