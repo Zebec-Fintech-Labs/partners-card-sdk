@@ -7,7 +7,6 @@ import { ZEBEC_CARD_ADDRESS } from "./constants";
 /** EVM fields consumed from a pending Partner API order intent. Amounts are base units. */
 export interface EvmFeeAuthorization {
 	scheme: "EVM_CARD_V2_EIP712";
-	recipientEmailHash: string;
 	messageLayout: "DIRECT_PAYMENT_V2" | "SWAP_AND_BUY_V2";
 	intentId: string;
 	chainId: string;
@@ -60,8 +59,10 @@ export function fromPartnerSwapParams(
 	};
 }
 
-export interface EvmCardRoutingOptions {
-	resolveSwapRoute(request: {
+export interface EvmCardServiceOptions {
+	/** Read the profile with the same delegated Partner API session used to create the intent. */
+	getProfile(): Promise<{ email: string }>;
+	resolveSwapRoute?(request: {
 		intentId: string;
 		chainId: number;
 		buyer: string;
@@ -73,11 +74,14 @@ export interface EvmCardRoutingOptions {
 	}): Promise<EvmSwapRoute>;
 }
 
-export interface EvmCardPurchase {
+type PurchaseProgram =
+	| { cardType: "silver" | "carbon"; quote?: never }
+	| { quote: { cardId?: string }; cardType?: never };
+
+export type EvmCardPurchase = PurchaseProgram & {
 	intent: {
 		intentId: string;
 		status: string;
-		cardType: "silver" | "carbon";
 		feeAuthorization?: EvmFeeAuthorization;
 	};
 	/** Optional precomputed route. Otherwise the configured resolver supplies the swap route. */
@@ -86,7 +90,7 @@ export interface EvmCardPurchase {
 	wrapNative?: boolean;
 	/** Additional native value explicitly required by a payable swap route, in wei. */
 	swapValueWei?: bigint;
-}
+};
 
 const uint = (name: string) => ({ name, type: "uint256" });
 const address = (name: string) => ({ name, type: "address" });
@@ -133,17 +137,19 @@ function assertFresh(validUntil: bigint) {
 export class ZebecCardEvmService {
 	constructor(
 		readonly signer: ethers.Signer,
-		private readonly routing?: EvmCardRoutingOptions,
+		private readonly options: EvmCardServiceOptions,
 	) {}
 
 	/** Returns the submitted transaction immediately so the intent can be recovered by hash. */
 	async purchaseCard({
 		intent,
+		quote,
+		cardType: issuedCardType,
 		route: suppliedRoute,
 		wrapNative,
 		swapValueWei = 0n,
 	}: EvmCardPurchase): Promise<ethers.ContractTransactionResponse> {
-		const { feeAuthorization: auth, cardType } = intent;
+		const auth = intent.feeAuthorization;
 		if (
 			intent.status !== "PENDING" ||
 			!auth ||
@@ -151,12 +157,16 @@ export class ZebecCardEvmService {
 			auth.intentId !== intent.intentId
 		)
 			throw new Error("Expected a pending intent with its EVM fee authorization");
-		if (!["silver", "carbon"].includes(cardType)) throw new Error("Invalid intent card type");
+		const cardType = quote === undefined ? issuedCardType : "carbon";
 		if (
-			typeof auth.recipientEmailHash !== "string" ||
-			!/^[0-9a-f]{64}$/.test(auth.recipientEmailHash)
+			quote !== undefined &&
+			(issuedCardType !== undefined || typeof quote?.cardId !== "string" || !quote.cardId.trim())
 		)
-			throw new Error("Invalid intent recipient email hash");
+			throw new Error(
+				"Pass the original reload quote with its cardId, or the selected card type for issuance",
+			);
+		if (cardType !== "silver" && cardType !== "carbon")
+			throw new Error("Issuance requires a Silver or Carbon card type");
 		if (!this.signer.provider) throw new Error("A connected wallet is required");
 		const network = await this.signer.provider.getNetwork();
 		const chainId = parseSupportedChain(Number(network.chainId));
@@ -206,9 +216,9 @@ export class ZebecCardEvmService {
 
 		let route = suppliedRoute;
 		if (isSwap && !route) {
-			if (!this.routing || auth.minReturnAmountRaw === undefined)
+			if (!this.options.resolveSwapRoute || auth.minReturnAmountRaw === undefined)
 				throw new Error("Swap purchase requires a route resolver and authorized minimum output");
-			route = await this.routing.resolveSwapRoute({
+			route = await this.options.resolveSwapRoute({
 				intentId: intent.intentId,
 				chainId,
 				buyer,
@@ -248,6 +258,11 @@ export class ZebecCardEvmService {
 		if (loadBound < config.minCardAmount || loadBound > config.maxCardAmount)
 			throw new Error("Payment falls outside the card contract limits");
 
+		const profile = await this.options.getProfile();
+		if (typeof profile?.email !== "string" || !/^[^\s@]+@[^\s@]+$/.test(profile.email))
+			throw new Error("Partner profile is missing a valid cardholder email");
+		const emailHash = ethers.sha256(ethers.toUtf8Bytes(profile.email)).slice(2);
+		assertFresh(validUntil);
 		const balance = await token.balanceOf(buyer);
 		if (balance < amount) {
 			if (!wrapNative || ethers.getAddress(await card.wEth()) !== tokenAddress)
@@ -265,7 +280,6 @@ export class ZebecCardEvmService {
 		}
 		assertFresh(validUntil);
 		const contractCardType = cardType === "carbon" ? "reloadable" : "non_reloadable";
-		const emailHash = auth.recipientEmailHash;
 		const args = [feeAmount, validUntil, contractCardType, emailHash, signature] as const;
 		return route
 			? card.swapAndBuyV2(route.executor, route.description, route.routeData, ...args, {

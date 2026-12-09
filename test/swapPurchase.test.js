@@ -19,6 +19,7 @@ describe("EVM signed card purchases", () => {
 	const authority = ethers.Wallet.createRandom();
 	const cardConnect = ZebecCard__factory.connect;
 	const tokenConnect = ERC20__factory.connect;
+	const getProfile = async () => ({ email: "CardHolder@example.org" });
 	let calls, signer, service;
 	beforeEach(() => {
 		chainId = 11155111;
@@ -29,7 +30,7 @@ describe("EVM signed card purchases", () => {
 			getAddress: async () => buyer.address,
 			provider: { getNetwork: async () => ({ chainId: BigInt(chainId) }) },
 		};
-		service = new ZebecCardEvmService(signer);
+		service = new ZebecCardEvmService(signer, { getProfile, getProfile });
 		ZebecCard__factory.connect = () => ({
 			cardConfig: async () => ({ usdcAddress: usdc, minCardAmount: 1n, maxCardAmount: 10n ** 22n }),
 			nonces: async () => 0n,
@@ -87,7 +88,6 @@ describe("EVM signed card purchases", () => {
 		);
 		const auth = {
 			scheme: "EVM_CARD_V2_EIP712",
-			recipientEmailHash: ethers.sha256(ethers.toUtf8Bytes("CardHolder@example.org")).slice(2),
 			messageLayout: swap ? "SWAP_AND_BUY_V2" : "DIRECT_PAYMENT_V2",
 			intentId: "intent",
 			chainId: String(chainId),
@@ -121,7 +121,8 @@ describe("EVM signed card purchases", () => {
 				)
 			: undefined;
 		return {
-			intent: { status: "PENDING", cardType: "carbon", intentId: "intent", feeAuthorization: auth },
+			intent: { status: "PENDING", intentId: "intent", feeAuthorization: auth },
+			quote: { cardId: "owned-carbon-card" },
 			route,
 		};
 	}
@@ -133,6 +134,7 @@ describe("EVM signed card purchases", () => {
 				const { route, ...input } = await purchase(swap);
 				let resolved = 0;
 				const cards = new ZebecCardEvmService(signer, {
+					getProfile,
 					resolveSwapRoute: async (request) => {
 						resolved++;
 						assert.deepEqual(request, {
@@ -155,17 +157,31 @@ describe("EVM signed card purchases", () => {
 		);
 	it("rejects an unavailable resolved route before approval", async () => {
 		const { route, ...input } = await purchase(true);
-		const cards = new ZebecCardEvmService(signer, { resolveSwapRoute: async () => undefined });
+		const cards = new ZebecCardEvmService(signer, {
+			getProfile,
+			resolveSwapRoute: async () => undefined,
+		});
 		await assert.rejects(cards.purchaseCard(input), /Swap route unavailable/);
 		assert.deepEqual(calls, []);
 	});
 	for (const swap of [false, true])
-		it("uses the intent's Silver type for " + (swap ? "swap" : "direct"), async () => {
+		it("uses the selected Silver issuance program for " + (swap ? "swap" : "direct"), async () => {
 			const input = await purchase(swap);
-			input.intent.cardType = "silver";
+			delete input.quote;
+			input.cardType = "silver";
 			await service.purchaseCard(input);
 			assert.equal(calls[1].at(-4), "non_reloadable");
 		});
+	it("rejects a missing profile email before approval", async () => {
+		const cards = new ZebecCardEvmService(signer, { getProfile: async () => ({}) });
+		await assert.rejects(cards.purchaseCard(await purchase(false)), /cardholder email/);
+		assert.deepEqual(calls, []);
+	});
+	it("supports new Carbon issuance without a reload quote", async () => {
+		const { quote, ...input } = await purchase(false);
+		await service.purchaseCard({ ...input, cardType: "carbon" });
+		assert.equal(calls[1].at(-4), "reloadable");
+	});
 	function bscTestnet(runtime) {
 		chainId = 97;
 		proxy = ZEBEC_CARD_ADDRESS[97];
@@ -209,7 +225,7 @@ describe("EVM signed card purchases", () => {
 					10000n,
 					BigInt(auth.signatureData.validUntil),
 					"reloadable",
-					auth.recipientEmailHash,
+					ethers.sha256(ethers.toUtf8Bytes("CardHolder@example.org")).slice(2),
 					auth.signatureData.signature,
 				]);
 			},
@@ -229,12 +245,15 @@ describe("EVM signed card purchases", () => {
 		["wrong recipient contract", (p) => (p.route.description.dstReceiver = token)],
 		["insufficient minimum output", (p) => (p.route.description.minReturnAmount -= 1n)],
 		["wrong route amount", (p) => (p.route.description.amount += 1n)],
-		["missing intent card type", (p) => delete p.intent.cardType],
-		["unknown intent card type", (p) => (p.intent.cardType = "unrecognized")],
-		["missing recipient digest", (p) => delete p.intent.feeAuthorization.recipientEmailHash],
+		["missing issuance card type", (p) => delete p.quote],
+		["empty reload quote", (p) => (p.quote = {})],
+		["conflicting program inputs", (p) => (p.cardType = "silver")],
 		[
-			"malformed recipient digest",
-			(p) => (p.intent.feeAuthorization.recipientEmailHash = "0x1234"),
+			"unknown issuance type",
+			(p) => {
+				delete p.quote;
+				p.cardType = "unknown";
+			},
 		],
 		["missing route", (p) => delete p.route],
 	])
