@@ -74,16 +74,22 @@ export interface EvmCardServiceOptions {
 	}): Promise<EvmSwapRoute>;
 }
 
-export interface PartnerIntentCardProgram {
-	programId: string;
-	type: "silver" | "carbon";
-}
+// Program IDs and types are independent, immutable fields in the backend catalog.
+const contractTypeByProgram = new Map<string, string>([
+	["carbon-intl", "reloadable"],
+	["carbon-regional-na", "reloadable"],
+	["carbon-regional-uk", "reloadable"],
+	["carbon-regional-eea", "reloadable"],
+	["silver-regional-na", "non_reloadable"],
+	["silver-regional-uk", "non_reloadable"],
+	["silver-regional-eea", "non_reloadable"],
+]);
 
 export interface EvmCardPurchase {
 	intent: {
 		intentId: string;
 		status: string;
-		cardProgram: PartnerIntentCardProgram;
+		cardProgram: string;
 		feeAuthorization?: EvmFeeAuthorization;
 	};
 	/** Optional precomputed route. Otherwise the configured resolver supplies the swap route. */
@@ -157,13 +163,8 @@ export class ZebecCardEvmService {
 			auth.intentId !== intent.intentId
 		)
 			throw new Error("Expected a pending intent with its EVM fee authorization");
-		const program = intent.cardProgram;
-		if (
-			typeof program?.programId !== "string" ||
-			!program.programId.trim() ||
-			(program.type !== "silver" && program.type !== "carbon")
-		)
-			throw new Error("Expected a Silver or Carbon program on the partner intent");
+		const contractCardType = contractTypeByProgram.get(intent.cardProgram);
+		if (!contractCardType) throw new Error("Unsupported card program ID on the partner intent");
 		if (!this.signer.provider) throw new Error("A connected wallet is required");
 		const network = await this.signer.provider.getNetwork();
 		const chainId = parseSupportedChain(Number(network.chainId));
@@ -276,7 +277,6 @@ export class ZebecCardEvmService {
 			await approval.wait();
 		}
 		assertFresh(validUntil);
-		const contractCardType = program.type === "carbon" ? "reloadable" : "non_reloadable";
 		const args = [feeAmount, validUntil, contractCardType, emailHash, signature] as const;
 		return route
 			? card.swapAndBuyV2(route.executor, route.description, route.routeData, ...args, {

@@ -124,7 +124,7 @@ describe("EVM signed card purchases", () => {
 			intent: {
 				status: "PENDING",
 				intentId: "intent",
-				cardProgram: { programId: "regional-product", type: "carbon" },
+				cardProgram: "carbon-intl",
 				feeAuthorization: auth,
 			},
 			route,
@@ -171,7 +171,7 @@ describe("EVM signed card purchases", () => {
 	for (const swap of [false, true])
 		it("uses the selected Silver issuance program for " + (swap ? "swap" : "direct"), async () => {
 			const input = await purchase(swap);
-			input.intent.cardProgram = { programId: "another-product", type: "silver" };
+			input.intent.cardProgram = "silver-regional-na";
 			await service.purchaseCard(input);
 			assert.equal(calls[1].at(-4), "non_reloadable");
 		});
@@ -244,8 +244,12 @@ describe("EVM signed card purchases", () => {
 		["insufficient minimum output", (p) => (p.route.description.minReturnAmount -= 1n)],
 		["wrong route amount", (p) => (p.route.description.amount += 1n)],
 		["missing program", (p) => delete p.intent.cardProgram],
-		["empty program id", (p) => (p.intent.cardProgram.programId = "")],
-		["unsupported program type", (p) => (p.intent.cardProgram.type = "unknown")],
+		["empty program id", (p) => (p.intent.cardProgram = "")],
+		["unknown program with familiar prefix", (p) => (p.intent.cardProgram = "carbon-unlisted")],
+		[
+			"old object response",
+			(p) => (p.intent.cardProgram = { programId: "carbon-intl", type: "carbon" }),
+		],
 		["missing route", (p) => delete p.route],
 	])
 		it("rejects " + name + " before wallet writes", async () => {
