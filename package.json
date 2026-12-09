@@ -1,7 +1,7 @@
 {
 	"name": "@zebec-network/partners-card-sdk",
-	"version": "1.2.0",
-	"description": "An sdk for purchasing silver card in zebec",
+	"version": "2.0.0",
+	"description": "Partner wallet SDK for signed Zebec card purchases",
 	"main": "dist/index.js",
 	"types": "dist/index.d.ts",
 	"author": "Ashish Sapkota",
@@ -15,8 +15,8 @@
 		"format": "prettier --write .",
 		"test": "npm run test:unit",
 		"test:unit": "npm run build && mocha -t 1000000 \"test/**/*.test.js\"",
-		"test:integration": "ts-mocha -p ./tsconfig.json -t 1000000 test/zebecCardAPIService.test.ts test/purchaseCard.test.ts",
-		"gen:typechain": "typechain --target ethers-v6 --out-dir \"src/artifacts/typechain-types\" \"src/artifacts/abi/*.json\""
+		"gen:typechain": "typechain --target ethers-v6 --out-dir \"src/artifacts/typechain-types\" \"src/artifacts/abi/*.json\"",
+		"prepack": "npm run build"
 	},
 	"devDependencies": {
 		"@typechain/ethers-v6": "^0.5.1",
@@ -33,14 +33,13 @@
 		"typescript": "^5.9.3"
 	},
 	"dependencies": {
-		"axios": "^1.20.0",
 		"ethers": "^6.17.0"
 	},
 	"repository": {
 		"type": "git",
-		"url": "git+https://github.com/Zebec-Fintech-Labs/zebec-card-minimal-sdk.git"
+		"url": "git+https://github.com/Zebec-Fintech-Labs/partners-card-sdk.git"
 	},
-	"homepage": "https://github.com/Zebec-Fintech-Labs/zebec-card-minimal-sdk.git#README",
+	"homepage": "https://github.com/Zebec-Fintech-Labs/partners-card-sdk#readme",
 	"keywords": [
 		"zebec",
 		"zebec fintech",

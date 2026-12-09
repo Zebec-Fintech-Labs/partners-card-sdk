@@ -1,7 +1,7 @@
 import crypto from "crypto";
 
 import { InvalidEmailError, SwapQuoteUnavailableError } from "./errors";
-import { ZebecCardAPIService } from "./services";
+
 import {
 	CardProgramWithUserRegion,
 	CardToken,
@@ -17,6 +17,16 @@ import {
 	Recipient,
 } from "./types";
 import { isEmailValid } from "./utils";
+
+export interface SolanaPartnerApi {
+	fetchQuote(params: FetchQuoteParams): Promise<Quote>;
+	fetchZebecCardPrograms(countryCode: CountryCode): Promise<CardProgramWithUserRegion>;
+	purchaseCard(request: OrderCardRequest): Promise<{ data: OrderWithExtraInfo }>;
+	fetchOrders(params: {
+		queryParams: "email" | "txHash" | "orderId";
+		queryValue: string;
+	}): Promise<Order[]>;
+}
 
 /** Options for the Solana card service. */
 export type SolanaCardServiceOptions = {
@@ -51,16 +61,14 @@ export type SolanaCardService = {
  * transaction construction.
  */
 export class ZebecCardSolanaService {
-	private readonly apiService: ZebecCardAPIService;
 	readonly network: "mainnet-beta" | "devnet";
 
 	constructor(
 		readonly cardService: SolanaCardService,
-		apiConfig: { apiKey: string; encryptionKey: string },
+		private readonly apiService: SolanaPartnerApi,
 		options?: SolanaCardServiceOptions,
 	) {
 		this.network = options?.network || (options?.sandbox ? "devnet" : "mainnet-beta");
-		this.apiService = new ZebecCardAPIService(apiConfig, options?.sandbox);
 	}
 
 	async fetchQuote(params: Omit<FetchQuoteParams, "symbol"> & { token: string }) {
