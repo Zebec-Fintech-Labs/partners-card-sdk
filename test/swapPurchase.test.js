@@ -1,283 +1,201 @@
-const assert = require("assert");
+const assert = require("node:assert/strict");
 const { ethers } = require("ethers");
-
-const { ERC20__factory } = require("../dist/artifacts");
 const {
-	CardPurchaseAmountOutOfRangeError,
-	Recipient,
-	SwapQuoteUnavailableError,
-	SupportedEvmChain,
-	USDC_ADDRESS,
 	ZebecCardEvmService,
+	ZEBEC_CARD_ADDRESS,
+	USDC_ADDRESS,
+	ZebecCard__factory,
+	ERC20__factory,
+	fromPartnerSwapParams,
 } = require("../dist");
 
-describe("ZebecCardEvmService backward-compatible purchase routing", () => {
-	const tokenAddress = "0x1111111111111111111111111111111111111111";
-	const usdcAddress = USDC_ADDRESS[SupportedEvmChain.Sepolia];
-	const cardAddress = "0x3333333333333333333333333333333333333333";
-	const executorAddress = "0x4444444444444444444444444444444444444444";
-	let originalConnect;
-
-	const recipient = Recipient.create(
-		"participant1",
-		"Test",
-		"User",
-		"test.user@example.com",
-		"9876543210",
-		"en-US",
-		"New York",
-		"NY",
-		"10001",
-		"USA",
-		"1 Test Street",
-	);
-
-	const programs = {
-		availablePrograms: [{ id: "carbon-intl", type: "carbon", availableCurrencies: ["USD"] }],
-	};
-
-	const createService = (signer) => {
-		return new ZebecCardEvmService(
-			signer,
-			SupportedEvmChain.Sepolia,
-			{ apiKey: "test-api-key", encryptionKey: "test-encryption-key" },
-			{
-				sandbox: true,
-				purchaseApiAdapter: {
-					ping: async () => true,
-					fetchZebecCardPrograms: async () => programs,
-					purchaseCard: async () => ({ data: { orderId: "order-1" } }),
-				},
-			},
-		);
-	};
-
-	const swapQuote = (minimum = "10") => ({
-		id: "quote-swap",
-		quoteType: "EXACT_IN",
-		sourceToken: "VELO",
-		targetCurrency: "USD",
-		sourceAmount: "2.5",
-		targetAmount: "10",
-		expiresIn: Date.now() + 120000,
-		timestamp: new Date(),
-		shouldSwapOnDex: true,
-		requestedAmount: { amount: "10", currencyCode: "USD" },
-		payment: {
-			chain: "ETHEREUM",
-			contractAddress: tokenAddress,
-			tokenAmount: ethers.parseUnits("2.5", 18).toString(),
-			tokenDecimals: 18,
-			flow: "SWAP_AND_BUY",
-			cardContractAddress: cardAddress,
-			outputTokenAddress: usdcAddress,
-			outputTokenDecimals: 6,
-			expectedCardLoadAmount: ethers.parseUnits(minimum, 6).toString(),
-			minimumCardLoadAmount: ethers.parseUnits(minimum, 6).toString(),
-		},
-		swapQuote: {
-			rawQuote: {
-				ether: "0",
-				swapParams: {
-					executor: executorAddress,
-					routeData: "0xabcdef",
-					description: {
-						srcToken: tokenAddress,
-						dstToken: usdcAddress,
-						srcReceiver: executorAddress,
-						dstReceiver: cardAddress,
-						srcAmount: "2.5",
-						minReturnAmount: minimum,
-						flags: "0",
-					},
-				},
-			},
-		},
-	});
-
+describe("EVM signed card purchases", () => {
+	let chainId;
+	let proxy;
+	let usdc;
+	const token = "0x1111111111111111111111111111111111111111";
+	const executor = "0x2222222222222222222222222222222222222222";
+	const buyer = ethers.Wallet.createRandom();
+	const authority = ethers.Wallet.createRandom();
+	const cardConnect = ZebecCard__factory.connect;
+	const tokenConnect = ERC20__factory.connect;
+	let calls, signer, service;
 	beforeEach(() => {
-		originalConnect = ERC20__factory.connect;
-	});
-
-	afterEach(() => {
-		ERC20__factory.connect = originalConnect;
-	});
-
-	it("uses the configured purchase API adapter for public program lookup", async () => {
-		const service = createService(ethers.Wallet.createRandom());
-		const result = await service.fetchZebecCardProgram("USA");
-
-		assert.strictEqual(result, programs);
-	});
-
-	it("keeps the published purchaseCardWithUsdc call and return shape", async () => {
-		const signer = ethers.Wallet.createRandom();
-		let approvedAmount;
-		const usdc = {
-			decimals: async () => 6,
-			balanceOf: async () => ethers.parseUnits("100", 6),
-			allowance: async () => 0n,
-			approve: async (_spender, amount) => {
-				approvedAmount = amount;
-				return { wait: async () => ({ hash: "0xapproval" }) };
-			},
+		chainId = 11155111;
+		proxy = ZEBEC_CARD_ADDRESS[chainId];
+		usdc = USDC_ADDRESS[chainId];
+		calls = [];
+		signer = {
+			getAddress: async () => buyer.address,
+			provider: { getNetwork: async () => ({ chainId: BigInt(chainId) }) },
 		};
-		ERC20__factory.connect = () => usdc;
-		const service = createService(signer);
-		service.zebecCard = {
-			cardConfig: async () => ({
-				minCardAmount: ethers.parseUnits("10", 6),
-				maxCardAmount: ethers.parseUnits("1500", 6),
-				dailyCardBuyLimit: ethers.parseUnits("5000", 6),
-			}),
-			cardPurchases: async () => ({ unixInRecord: 0n, totalCardBoughtPerDay: 0n }),
-			buyCardDirect: async () => ({
-				hash: "0xdirect",
-				wait: async () => ({ hash: "0xdirect", blockHash: "0xblock" }),
-			}),
-		};
-
-		const result = await service.purchaseCardWithUsdc({
-			amount: 25,
-			quote: {
-				id: "legacy-quote",
-				quoteType: "EXACT_OUT",
-				token: "USDC",
-				targetCurrency: "USD",
-				amountRequested: 25,
-				totalPrice: 25,
-				expiresIn: Date.now() + 120000,
-				timestamp: new Date(),
-			},
-			cardProgramId: "carbon-intl",
-			recipient,
+		service = new ZebecCardEvmService(signer);
+		ZebecCard__factory.connect = () => ({
+			cardConfig: async () => ({ usdcAddress: usdc, minCardAmount: 1n, maxCardAmount: 10n ** 22n }),
+			nonces: async () => 0n,
+			admin: async () => authority.address,
+			buyCardDirectV2: async (...args) => calls.push(["direct", ...args]),
+			swapAndBuyV2: async (...args) => calls.push(["swap", ...args]),
 		});
-
-		assert.strictEqual(approvedAmount, ethers.parseUnits("25", 6));
-		assert.strictEqual(result.receipt.hash, "0xdirect");
-		assert.strictEqual(result.orderDetail.orderId, "order-1");
-	});
-
-	it("adds VELO swap routing without changing the order return shape", async () => {
-		const signer = ethers.Wallet.createRandom();
-		const approvals = [];
-		const swaps = [];
-		ERC20__factory.connect = (address) => {
-			if (address.toLowerCase() === tokenAddress.toLowerCase()) {
-				return {
-					decimals: async () => 18,
-					balanceOf: async () => ethers.parseUnits("5", 18),
-					allowance: async () => 0n,
-					approve: async (spender, amount) => {
-						approvals.push({ spender, amount });
-						return { wait: async () => ({ hash: "0xapproval" }) };
-					},
-				};
-			}
-			return { decimals: async () => 6 };
-		};
-		const service = createService(signer);
-		service.zebecCard = {
-			getAddress: async () => cardAddress,
-			cardConfig: async () => ({
-				minCardAmount: ethers.parseUnits("10", 6),
-				maxCardAmount: ethers.parseUnits("1500", 6),
-			}),
-			swapAndBuy: async (...args) => {
-				swaps.push(args);
-				return {
-					hash: "0xswap",
-					wait: async () => ({ hash: "0xswap", blockHash: "0xblock" }),
-				};
-			},
-		};
-
-		const result = await service.purchaseCard({
-			amount: 10,
-			quote: swapQuote(),
-			token: { symbol: "VELO", address: tokenAddress },
-			cardProgramId: "carbon-intl",
-			recipient,
-		});
-
-		assert.strictEqual(approvals.length, 1);
-		assert.strictEqual(approvals[0].spender, cardAddress);
-		assert.strictEqual(swaps.length, 1);
-		assert.strictEqual(swaps[0][0], executorAddress);
-		assert.strictEqual(swaps[0][3], "reloadable");
-		assert.strictEqual(result.receipt.hash, "0xswap");
-		assert.strictEqual(result.orderDetail.orderId, "order-1");
-	});
-
-	it("forces non-USDC tokens to provide executable swap data", async () => {
-		const signer = ethers.Wallet.createRandom();
-		const service = createService(signer);
-		await assert.rejects(
-			() =>
-				service.purchaseCard({
-					amount: 10,
-					quote: {
-						id: "missing-route",
-						quoteType: "DEFAULT",
-						sourceToken: "VELO",
-						targetCurrency: "USD",
-						expiresIn: Date.now() + 120000,
-						timestamp: new Date(),
-					},
-					token: { symbol: "VELO", address: tokenAddress },
-					cardProgramId: "carbon-intl",
-					recipient,
-				}),
-			SwapQuoteUnavailableError,
-		);
-	});
-
-	it("rejects unsafe receivers and sub-minimum output before approval", async () => {
-		const signer = ethers.Wallet.createRandom();
-		let approvalCalled = false;
 		ERC20__factory.connect = () => ({
-			decimals: async () => 6,
-			balanceOf: async () => ethers.parseUnits("100", 6),
+			balanceOf: async () => 10n ** 22n,
 			allowance: async () => 0n,
-			approve: async () => {
-				approvalCalled = true;
+			approve: async (...args) => {
+				calls.push(["approve", ...args]);
+				return { wait: async () => {} };
 			},
 		});
-		const service = createService(signer);
-		service.zebecCard = {
-			getAddress: async () => cardAddress,
-			cardConfig: async () => ({
-				minCardAmount: ethers.parseUnits("10", 6),
-				maxCardAmount: ethers.parseUnits("1500", 6),
-			}),
-		};
-
-		const unsafe = swapQuote();
-		unsafe.swapQuote.rawQuote.swapParams.description.dstReceiver =
-			"0x5555555555555555555555555555555555555555";
-		await assert.rejects(
-			() =>
-				service.purchaseCard({
-					amount: 10,
-					quote: unsafe,
-					token: { symbol: "VELO", address: tokenAddress },
-					cardProgramId: "carbon-intl",
-					recipient,
-				}),
-			/route is not bound to the Zebec Card contract/,
-		);
-
-		await assert.rejects(
-			() =>
-				service.purchaseCard({
-					amount: 10,
-					quote: swapQuote("9"),
-					token: { symbol: "VELO", address: tokenAddress },
-					cardProgramId: "carbon-intl",
-					recipient,
-				}),
-			CardPurchaseAmountOutOfRangeError,
-		);
-		assert.strictEqual(approvalCalled, false);
 	});
+	afterEach(() => {
+		ZebecCard__factory.connect = cardConnect;
+		ERC20__factory.connect = tokenConnect;
+	});
+
+	async function purchase(swap) {
+		const validUntil = Math.floor(Date.now() / 1000) + 300;
+		const fields = swap
+			? [
+					["user", "address"],
+					["srcToken", "address"],
+					["srcAmount", "uint256"],
+					["dstToken", "address"],
+				]
+			: [
+					["user", "address"],
+					["token", "address"],
+					["amount", "uint256"],
+				];
+		fields.push(["feeAmount", "uint256"], ["validUntil", "uint256"], ["nonce", "uint256"]);
+		const types = {
+			[swap ? "SwapAndBuyV2" : "DirectPaymentV2"]: fields.map(([name, type]) => ({ name, type })),
+		};
+		const amount = swap ? 10n ** 18n : 10000000n;
+		const signature = await authority.signTypedData(
+			{ name: "ZebecCard", version: "2", chainId, verifyingContract: proxy },
+			types,
+			{
+				user: buyer.address,
+				token: usdc,
+				srcToken: token,
+				srcAmount: amount,
+				dstToken: usdc,
+				amount,
+				feeAmount: 10000,
+				validUntil,
+				nonce: 0,
+			},
+		);
+		const auth = {
+			scheme: "EVM_CARD_V2_EIP712",
+			messageLayout: swap ? "SWAP_AND_BUY_V2" : "DIRECT_PAYMENT_V2",
+			intentId: "intent",
+			chainId: String(chainId),
+			contractAddress: proxy,
+			userAddress: buyer.address,
+			tokenAddress: swap ? token : usdc,
+			usdcAddress: usdc,
+			amountRaw: String(amount),
+			minReturnAmountRaw: "10000000",
+			feeAmountRaw: "10000",
+			nonce: "0",
+			signatureData: { signature, validUntil: String(validUntil) },
+		};
+		const route = swap
+			? fromPartnerSwapParams(
+					{
+						executor,
+						routeData: "0xabcd",
+						description: {
+							srcToken: token,
+							dstToken: usdc,
+							srcReceiver: executor,
+							dstReceiver: proxy,
+							srcAmount: "1",
+							minReturnAmount: "10",
+							flags: "0",
+						},
+					},
+					18,
+					6,
+				)
+			: undefined;
+		return {
+			intent: { status: "PENDING", intentId: "intent", feeAuthorization: auth },
+			email: "partner@example.org",
+			cardType: "carbon",
+			route,
+		};
+	}
+
+	function bscTestnet(runtime) {
+		chainId = 97;
+		proxy = ZEBEC_CARD_ADDRESS[97];
+		usdc = USDC_ADDRESS[97];
+		assert.equal(proxy, "0x53E1Ffb703298744670a7Fd341F90AC7949D7516");
+		Object.assign(signer.provider, {
+			getBlockNumber: async () => 123,
+			getStorage: async () => ethers.zeroPadValue(token, 32),
+			getCode: async () => runtime,
+		});
+	}
+	it("blocks the current BSC testnet implementation before wallet writes", async () => {
+		bscTestnet("0x6000");
+		await assert.rejects(service.purchaseCard(await purchase(false)), /awaiting the expiring v2/);
+		assert.deepEqual(calls, []);
+	});
+	for (const swap of [false, true])
+		it(
+			"accepts a BSC testnet proxy upgraded to both selectors: " + (swap ? "swap" : "direct"),
+			async () => {
+				bscTestnet("0x63decbb73d146359dbfe4114");
+				await service.purchaseCard(await purchase(swap));
+				assert.equal(calls[1][0], swap ? "swap" : "direct");
+			},
+		);
+	for (const swap of [false, true]) {
+		it(
+			"encodes the deployed " + (swap ? "swap" : "direct") + " selector with exact signed terms",
+			async () => {
+				const params = await purchase(swap);
+				await service.purchaseCard(params);
+				const auth = params.intent.feeAuthorization;
+				assert.deepEqual(calls[0], ["approve", proxy, BigInt(auth.amountRaw), { chainId }]);
+				const [method, ...args] = calls[1];
+				args.pop();
+				assert.equal(method, swap ? "swap" : "direct");
+				const abi = ZebecCard__factory.createInterface();
+				const data = abi.encodeFunctionData(swap ? "swapAndBuyV2" : "buyCardDirectV2", args);
+				assert.equal(data.slice(0, 10), swap ? "0x59dbfe41" : "0xdecbb73d");
+				assert.deepEqual(args.slice(-5), [
+					10000n,
+					BigInt(auth.signatureData.validUntil),
+					"reloadable",
+					ethers.sha256(ethers.toUtf8Bytes(params.email)).slice(2),
+					auth.signatureData.signature,
+				]);
+			},
+		);
+	}
+	for (const [name, alter] of [
+		[
+			"unsupported network",
+			() => {
+				signer.provider.getNetwork = async () => ({ chainId: 80002n });
+			},
+		],
+		["expired authorization", (p) => (p.intent.feeAuthorization.signatureData.validUntil = "1")],
+		["altered fee", (p) => (p.intent.feeAuthorization.feeAmountRaw = "10001")],
+		["stale nonce", (p) => (p.intent.feeAuthorization.nonce = "1")],
+		["wrong buyer", (p) => (p.intent.feeAuthorization.userAddress = token)],
+		["wrong recipient contract", (p) => (p.route.description.dstReceiver = token)],
+		["insufficient minimum output", (p) => (p.route.description.minReturnAmount -= 1n)],
+		["wrong route amount", (p) => (p.route.description.amount += 1n)],
+		["missing route", (p) => delete p.route],
+	])
+		it("rejects " + name + " before wallet writes", async () => {
+			const params = await purchase(true);
+			alter(params);
+			await assert.rejects(service.purchaseCard(params));
+			assert.deepEqual(calls, []);
+		});
 });
