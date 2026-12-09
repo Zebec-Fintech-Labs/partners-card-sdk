@@ -14,7 +14,7 @@ Use your authenticated Partner API client and your assigned API origin. Choose t
 
 1. Get the program and token from `GET /partner/v1/orders/{operation}/programs`. Request the quote from `GET /partner/v1/orders/{operation}/quote`.
 2. Have the funding wallet sign the quote's signing message. Submit the proof to `POST /partner/v1/orders/{operation}` and retain the returned intent ID.
-3. For a fee-authorized EVM payment, pass that pending intent, the program's card type and the recipient's email to the SDK. The signer must be connected to the quoted chain. Partner credentials stay in your API client.
+3. For a fee-authorized EVM payment, pass that pending intent and the recipient's email to the SDK. The signer must be connected to the quoted chain. Partner credentials stay in your API client.
 
 ```ts
 import { ZebecCardEvmService } from "@zebec-network/partners-card-sdk";
@@ -23,7 +23,7 @@ import { ZebecCardEvmService } from "@zebec-network/partners-card-sdk";
 const cards = new ZebecCardEvmService(signer, {
 	resolveSwapRoute: request => routingService.getExecutableRoute(request),
 });
-const tx = await cards.purchaseCard({ intent, cardType: "carbon", email });
+const tx = await cards.purchaseCard({ intent, email });
 
 // These are application callbacks. Save the hash before waiting for a receipt.
 await payments.save(intent.intentId, tx.hash);
@@ -36,7 +36,7 @@ The confirmation endpoint is `POST /partner/v1/orders/{operation}/{intentId}/con
 
 ### Swap purchases
 
-Call `purchaseCard({ intent, cardType, email })` for either payment. The SDK verifies the signed message layout and automatically selects the contract method. A direct USDC authorization skips the route resolver. A swap authorization invokes it with the intent ID, chain, buyer, card proxy, token addresses, exact input and minimum USDC output in base units.
+Call `purchaseCard({ intent, email })` for either payment. The intent supplies the selected program’s card type. The SDK verifies the signed message layout and automatically selects the contract method. A direct USDC authorization skips the route resolver. A swap authorization invokes it with the intent ID, chain, buyer, card proxy, token addresses, exact input and minimum USDC output in base units.
 
 In the example, `routingService` is your application's trusted route source. Its resolver returns an executable `EvmSwapRoute`. If your service supplies human-readable 1inch parameters, use `fromPartnerSwapParams(rawQuote.swapParams, sourceDecimals, settlementDecimals)` inside the resolver. The SDK validates the returned route before requesting approval. For an integration that already has an executable route, the optional `route` argument reuses it.
 
@@ -62,6 +62,6 @@ Chain 97 uses the signing backend’s registry address `0x53E1Ffb703298744670a7F
 
 ## Migration from 1.x
 
-Replace the EVM API-key constructor and `purchaseCardWithUsdc` with the signer-only constructor and `purchaseCard({ intent, cardType, email, route? })`. The SDK reads the network from the wallet and verifies the fee signature against the proxy's current admin and buyer nonce before approval. It returns the submitted ethers transaction so the application can retain the hash immediately. Move legacy quote, order lookup, and submission calls into your authenticated Partner API client.
+Replace the EVM API-key constructor and `purchaseCardWithUsdc` with the signer-only constructor and `purchaseCard({ intent, email, route? })`. The SDK reads the network from the wallet and verifies the fee signature against the proxy's current admin and buyer nonce before approval. It returns the submitted ethers transaction so the application can retain the hash immediately. Move legacy quote, order lookup, and submission calls into your authenticated Partner API client.
 
 Solana users can construct `new ZebecCardSolanaService(cardService, partnerApiAdapter, options)` with a companion Solana card service and an application implementation of `SolanaPartnerApi`. The adapter supplies quote, program lookup, purchase submission and order lookup.

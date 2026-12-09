@@ -74,8 +74,12 @@ export interface EvmCardRoutingOptions {
 }
 
 export interface EvmCardPurchase {
-	intent: { intentId: string; status: string; feeAuthorization?: EvmFeeAuthorization };
-	cardType: "silver" | "carbon";
+	intent: {
+		intentId: string;
+		status: string;
+		cardType: "silver" | "carbon";
+		feeAuthorization?: EvmFeeAuthorization;
+	};
 	email: string;
 	/** Optional precomputed route. Otherwise the configured resolver supplies the swap route. */
 	route?: EvmSwapRoute;
@@ -136,13 +140,12 @@ export class ZebecCardEvmService {
 	/** Returns the submitted transaction immediately so the intent can be recovered by hash. */
 	async purchaseCard({
 		intent,
-		cardType,
 		email,
 		route: suppliedRoute,
 		wrapNative,
 		swapValueWei = 0n,
 	}: EvmCardPurchase): Promise<ethers.ContractTransactionResponse> {
-		const auth = intent.feeAuthorization;
+		const { feeAuthorization: auth, cardType } = intent;
 		if (
 			intent.status !== "PENDING" ||
 			!auth ||

@@ -120,9 +120,8 @@ describe("EVM signed card purchases", () => {
 				)
 			: undefined;
 		return {
-			intent: { status: "PENDING", intentId: "intent", feeAuthorization: auth },
+			intent: { status: "PENDING", cardType: "carbon", intentId: "intent", feeAuthorization: auth },
 			email: "partner@example.org",
-			cardType: "carbon",
 			route,
 		};
 	}
@@ -160,6 +159,13 @@ describe("EVM signed card purchases", () => {
 		await assert.rejects(cards.purchaseCard(input), /Swap route unavailable/);
 		assert.deepEqual(calls, []);
 	});
+	for (const swap of [false, true])
+		it("uses the intent's Silver type for " + (swap ? "swap" : "direct"), async () => {
+			const input = await purchase(swap);
+			input.intent.cardType = "silver";
+			await service.purchaseCard(input);
+			assert.equal(calls[1].at(-4), "non_reloadable");
+		});
 	function bscTestnet(runtime) {
 		chainId = 97;
 		proxy = ZEBEC_CARD_ADDRESS[97];
@@ -223,6 +229,8 @@ describe("EVM signed card purchases", () => {
 		["wrong recipient contract", (p) => (p.route.description.dstReceiver = token)],
 		["insufficient minimum output", (p) => (p.route.description.minReturnAmount -= 1n)],
 		["wrong route amount", (p) => (p.route.description.amount += 1n)],
+		["missing intent card type", (p) => delete p.intent.cardType],
+		["unknown intent card type", (p) => (p.intent.cardType = "unrecognized")],
 		["missing route", (p) => delete p.route],
 	])
 		it("rejects " + name + " before wallet writes", async () => {
