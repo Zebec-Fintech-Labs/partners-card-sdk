@@ -127,6 +127,39 @@ describe("EVM signed card purchases", () => {
 		};
 	}
 
+	for (const swap of [false, true])
+		it(
+			"automatically selects " + (swap ? "swap" : "direct") + " from the signed intent",
+			async () => {
+				const { route, ...input } = await purchase(swap);
+				let resolved = 0;
+				const cards = new ZebecCardEvmService(signer, {
+					resolveSwapRoute: async (request) => {
+						resolved++;
+						assert.deepEqual(request, {
+							intentId: "intent",
+							chainId,
+							buyer: buyer.address,
+							cardContract: proxy,
+							sourceToken: token,
+							settlementToken: usdc,
+							amount: 10n ** 18n,
+							minReturnAmount: 10000000n,
+						});
+						return route;
+					},
+				});
+				await cards.purchaseCard(input);
+				assert.equal(resolved, swap ? 1 : 0);
+				assert.equal(calls[1][0], swap ? "swap" : "direct");
+			},
+		);
+	it("rejects an unavailable resolved route before approval", async () => {
+		const { route, ...input } = await purchase(true);
+		const cards = new ZebecCardEvmService(signer, { resolveSwapRoute: async () => undefined });
+		await assert.rejects(cards.purchaseCard(input), /Swap route unavailable/);
+		assert.deepEqual(calls, []);
+	});
 	function bscTestnet(runtime) {
 		chainId = 97;
 		proxy = ZEBEC_CARD_ADDRESS[97];

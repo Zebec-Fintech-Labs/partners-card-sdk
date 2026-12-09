@@ -19,7 +19,10 @@ Use your authenticated Partner API client and your assigned API origin. Choose t
 ```ts
 import { ZebecCardEvmService } from "@zebec-network/partners-card-sdk";
 
-const cards = new ZebecCardEvmService(signer);
+// Configure your routing service once. Only swap intents use it.
+const cards = new ZebecCardEvmService(signer, {
+	resolveSwapRoute: request => routingService.getExecutableRoute(request),
+});
 const tx = await cards.purchaseCard({ intent, cardType: "carbon", email });
 
 // These are application callbacks. Save the hash before waiting for a receipt.
@@ -33,14 +36,9 @@ The confirmation endpoint is `POST /partner/v1/orders/{operation}/{intentId}/con
 
 ### Swap purchases
 
-For a `SWAP_AND_BUY_V2` authorization, supply an executable 1inch route from your trusted routing service. The authorization supplies the debit and minimum USDC output. The executor, receivers and route calldata come from the route. When your router returns the Partner API's human-readable `rawQuote.swapParams` shape, convert it using the actual decimals of each token. For an already decoded on-chain route, pass an `EvmSwapRoute` with bigint base-unit amounts directly.
+Call `purchaseCard({ intent, cardType, email })` for either payment. The SDK verifies the signed message layout and automatically selects the contract method. A direct USDC authorization skips the route resolver. A swap authorization invokes it with the intent ID, chain, buyer, card proxy, token addresses, exact input and minimum USDC output in base units.
 
-```ts
-import { fromPartnerSwapParams } from "@zebec-network/partners-card-sdk";
-
-const route = fromPartnerSwapParams(rawQuote.swapParams, sourceDecimals, settlementDecimals);
-const tx = await cards.purchaseCard({ intent, cardType: "silver", email, route });
-```
+In the example, `routingService` is your application's trusted route source. Its resolver returns an executable `EvmSwapRoute`. If your service supplies human-readable 1inch parameters, use `fromPartnerSwapParams(rawQuote.swapParams, sourceDecimals, settlementDecimals)` inside the resolver. The SDK validates the returned route before requesting approval. For an integration that already has an executable route, the optional `route` argument reuses it.
 
 Pass `wrapNative: true` for an authorized wrapped-native source if the wallet should wrap the missing token balance. If your route requires additional native currency, supply the agreed amount in wei as `swapValueWei`. It defaults to zero. Persist and confirm the swap transaction using the same steps as a direct purchase.
 

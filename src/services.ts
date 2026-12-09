@@ -60,11 +60,24 @@ export function fromPartnerSwapParams(
 	};
 }
 
+export interface EvmCardRoutingOptions {
+	resolveSwapRoute(request: {
+		intentId: string;
+		chainId: number;
+		buyer: string;
+		cardContract: string;
+		sourceToken: string;
+		settlementToken: string;
+		amount: bigint;
+		minReturnAmount: bigint;
+	}): Promise<EvmSwapRoute>;
+}
+
 export interface EvmCardPurchase {
 	intent: { intentId: string; status: string; feeAuthorization?: EvmFeeAuthorization };
 	cardType: "silver" | "carbon";
 	email: string;
-	/** Executable aggregator route, in token base units. Required for swap authorizations. */
+	/** Optional precomputed route. Otherwise the configured resolver supplies the swap route. */
 	route?: EvmSwapRoute;
 	/** Wrap the missing source-token balance using native currency. */
 	wrapNative?: boolean;
@@ -115,14 +128,17 @@ function assertFresh(validUntil: bigint) {
 }
 
 export class ZebecCardEvmService {
-	constructor(readonly signer: ethers.Signer) {}
+	constructor(
+		readonly signer: ethers.Signer,
+		private readonly routing?: EvmCardRoutingOptions,
+	) {}
 
 	/** Returns the submitted transaction immediately so the intent can be recovered by hash. */
 	async purchaseCard({
 		intent,
 		cardType,
 		email,
-		route,
+		route: suppliedRoute,
 		wrapNative,
 		swapValueWei = 0n,
 	}: EvmCardPurchase): Promise<ethers.ContractTransactionResponse> {
@@ -167,10 +183,39 @@ export class ZebecCardEvmService {
 		const validUntil = BigInt(auth.signatureData.validUntil);
 		assertFresh(validUntil);
 		const isSwap = auth.messageLayout === "SWAP_AND_BUY_V2";
-		if (isSwap !== Boolean(route) || (!isSwap && auth.messageLayout !== "DIRECT_PAYMENT_V2"))
+		if (!isSwap && (suppliedRoute || auth.messageLayout !== "DIRECT_PAYMENT_V2"))
 			throw new Error("Swap route does not match the authorized method");
 		if (amount <= 0n || feeAmount < 0n || swapValueWei < 0n || (!isSwap && swapValueWei !== 0n))
 			throw new Error("Invalid payment amount");
+		const domain = { name: "ZebecCard", version: "2", chainId, verifyingContract: proxy };
+		const fields = { user: buyer, feeAmount, validUntil, nonce };
+		const signed = isSwap
+			? { ...fields, srcToken: tokenAddress, srcAmount: amount, dstToken: usdc }
+			: { ...fields, token: usdc, amount };
+		const signature = auth.signatureData.signature;
+		if (
+			ethers.verifyTypedData(domain, isSwap ? swapTypes : directTypes, signed, signature) !==
+			ethers.getAddress(admin)
+		)
+			throw new Error("Invalid card fee authorization signature");
+
+		let route = suppliedRoute;
+		if (isSwap && !route) {
+			if (!this.routing || auth.minReturnAmountRaw === undefined)
+				throw new Error("Swap purchase requires a route resolver and authorized minimum output");
+			route = await this.routing.resolveSwapRoute({
+				intentId: intent.intentId,
+				chainId,
+				buyer,
+				cardContract: proxy,
+				sourceToken: tokenAddress,
+				settlementToken: usdc,
+				amount,
+				minReturnAmount: BigInt(auth.minReturnAmountRaw),
+			});
+			if (!route) throw new Error("Swap route unavailable for this intent");
+			assertFresh(validUntil);
+		}
 		if (route) {
 			const desc = route.description;
 			if (
@@ -197,18 +242,6 @@ export class ZebecCardEvmService {
 		const loadBound = route ? route.description.minReturnAmount - feeAmount : amount;
 		if (loadBound < config.minCardAmount || loadBound > config.maxCardAmount)
 			throw new Error("Payment falls outside the card contract limits");
-
-		const domain = { name: "ZebecCard", version: "2", chainId, verifyingContract: proxy };
-		const fields = { user: buyer, feeAmount, validUntil, nonce };
-		const signed = isSwap
-			? { ...fields, srcToken: tokenAddress, srcAmount: amount, dstToken: usdc }
-			: { ...fields, token: usdc, amount };
-		const signature = auth.signatureData.signature;
-		if (
-			ethers.verifyTypedData(domain, isSwap ? swapTypes : directTypes, signed, signature) !==
-			ethers.getAddress(admin)
-		)
-			throw new Error("Invalid card fee authorization signature");
 
 		const balance = await token.balanceOf(buyer);
 		if (balance < amount) {
