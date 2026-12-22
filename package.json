@@ -15,6 +15,7 @@
 		"format": "prettier --write .",
 		"test": "npm run test:unit",
 		"test:unit": "npm run build && mocha -t 1000000 \"test/**/*.test.js\"",
+		"test:e2e:evm": "npm run build && mocha -t 600000 test/evmService.integration.js",
 		"gen:typechain": "typechain --target ethers-v6 --out-dir \"src/artifacts/typechain-types\" \"src/artifacts/abi/*.json\"",
 		"prepack": "npm run build"
 	},
