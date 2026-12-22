@@ -43,6 +43,29 @@ In the example, `routingService` is your application's trusted route source. Its
 
 Pass `wrapNative: true` for an authorized wrapped-native source if the wallet should wrap the missing token balance. If your route requires additional native currency, supply the agreed amount in wei as `swapValueWei`. It defaults to zero. Persist and confirm the swap transaction using the same steps as a direct purchase.
 
+## Solana purchases
+
+`ZebecCardSolanaService` pays a pending Solana intent with the companion `@zebec-network/zebec-card-v2-sdk` (3.0.3 or later).
+
+```ts
+import { ZebecCardSolanaService } from "@zebec-network/partners-card-sdk";
+import { createAnchorProvider, ZebecCardV2Service } from "@zebec-network/zebec-card-v2-sdk";
+
+const provider = createAnchorProvider(connection, wallet, { commitment: "confirmed" });
+const cards = new ZebecCardSolanaService(ZebecCardV2Service.create(provider, "mainnet-beta"), {
+	getProfile: () => partnerApi.getProfile(),
+});
+const { signature, purchaseCounter } = await cards.purchaseCard({ intent });
+const order = await partnerApi.confirm(operation, intent.intentId, {
+	txHash: signature,
+	purchaseCounter,
+});
+```
+
+The intent must include its accepted `quote`. If a recovered intent omits it, merge in the quote you saved. The SDK checks the wallet, network, expiry and purchase counter. For a direct USDC payment it also checks that the signed amount matches the quote. For a swap it passes on the Jupiter transaction supplied in the authorization, because the signature covers those exact bytes.
+
+`purchaseCard` resolves after the transaction is finalized. If it rejects after the wallet has signed, the payment may still have landed. Save the signature inside your wallet's `signTransaction` callback, before returning the signed transaction, and check it on-chain before paying again. The purchase counter is shared by all buyers, so another purchase can make an authorization stale. The SDK rejects a stale counter before asking the wallet to sign.
+
 ## EVM deployments
 
 The configured proxy implementation dispatchers were checked on December 9, 2026. The two selectors are `0xdecbb73d` (direct) and `0x59dbfe41` (swap). All five supported proxies reported EIP-712 domain `ZebecCard`, version `2`, the expected chain and verifying contract, and a configured signing admin.
@@ -61,8 +84,12 @@ The configured proxy implementation dispatchers were checked on December 9, 2026
 
 Chain 97 uses the signing backend’s registry address `0x53E1Ffb703298744670a7Fd341F90AC7949D7516`. Its implementation at the checked block was `0xbf2f8e15d3c9ce823364f68bb55264ef688e56ca`. The former partner SDK address `0x9061E6eB59890D33C94B9f517c3dba30621fAB2f` also lacked both v2 selectors at block 147470680. On chain 97 the SDK reads the current implementation before wallet writes. Purchases become available when the backend-aligned proxy exposes the expiring v2 methods and the signing backend supplies a valid intent authorization.
 
+## Live sandbox tests
+
+`npm run test:e2e:evm` and `npm run test:e2e:solana` spend testnet funds to issue a first card, or to reload `PARTNER_CARD_ID` if the customer already has cards. Both read the partner credentials and `SOURCE_AMOUNT` from `.env`. The Solana test also needs `SOLANA_PRIVATE_KEY` (base58 or a JSON byte array) for a wallet holding devnet SOL and the card program's devnet USDC. `SOLANA_RPC_URL` is optional and must be a devnet URL. An interrupted run resumes its saved order when you rerun it.
+
 ## Migration from 1.x
 
 Replace the EVM API-key constructor and `purchaseCardWithUsdc` with the signer and cardholder-scoped options shown above, then call `purchaseCard` with the current Partner API intent. The SDK reads the network from the wallet and verifies the fee signature against the proxy's current admin and buyer nonce before approval. It returns the submitted ethers transaction so the application can retain the hash immediately. Move legacy quote, order lookup, and submission calls into your authenticated Partner API client.
 
-Solana users can construct `new ZebecCardSolanaService(cardService, partnerApiAdapter, options)` with a companion Solana card service and an application implementation of `SolanaPartnerApi`. The adapter supplies quote, program lookup, purchase submission and order lookup.
+On Solana, replace `new ZebecCardSolanaService(cardService, partnerApiAdapter, options)` with `new ZebecCardSolanaService(cardService, { getProfile })`. `purchaseCard` now takes `{ intent }` and pays the backend-signed authorization. It no longer submits the order: confirm the intent through your Partner API client. The `SolanaPartnerApi` adapter and the quote, program and order lookup methods are removed. The companion SDK must be version 3.0.3 or later.

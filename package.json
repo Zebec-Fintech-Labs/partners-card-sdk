@@ -16,14 +16,17 @@
 		"test": "npm run test:unit",
 		"test:unit": "npm run build && mocha -t 1000000 \"test/**/*.test.js\"",
 		"test:e2e:evm": "npm run build && mocha -t 600000 test/evmService.integration.js",
+		"test:e2e:solana": "npm run build && mocha -t 1200000 test/solanaService.integration.js",
 		"gen:typechain": "typechain --target ethers-v6 --out-dir \"src/artifacts/typechain-types\" \"src/artifacts/abi/*.json\"",
 		"prepack": "npm run build"
 	},
 	"devDependencies": {
+		"@solana/web3.js": "^1.98.2",
 		"@typechain/ethers-v6": "^0.5.1",
 		"@types/jsonwebtoken": "^9.0.10",
 		"@types/mocha": "^10.0.10",
 		"@types/node": "^24.10.1",
+		"@zebec-network/zebec-card-v2-sdk": "^3.0.3",
 		"dotenv": "^17.2.3",
 		"mocha": "^11.7.5",
 		"prettier": "^3.7.3",

@@ -130,6 +130,6 @@ dist
 .pnp.*
 
 .DS_Store
-# Local Partner API order progress written by test/evmService.integration.js
+# Local Partner API order progress written by the integration tests
 test/.partner-orders.local.json
 test/partner-sandbox-quickstart.mjs
