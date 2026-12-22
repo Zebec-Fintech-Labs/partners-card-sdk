@@ -229,6 +229,18 @@ describe("EVM signed card purchases", () => {
 			},
 		);
 	}
+	for (const [programId, type] of [
+		["carbon-intl", "reloadable"],
+		["silver-regional-na", "non_reloadable"],
+	])
+		it(`uses the quote's ${programId} program when cardProgram is absent`, async () => {
+			const params = await purchase(false);
+			delete params.intent.cardProgram;
+			params.intent.quote = { programId };
+			await service.purchaseCard(params);
+			const call = calls.find(([method]) => method === "direct");
+			assert.ok(call.includes(type));
+		});
 	for (const [name, alter] of [
 		[
 			"unsupported network",
@@ -244,6 +256,14 @@ describe("EVM signed card purchases", () => {
 		["insufficient minimum output", (p) => (p.route.description.minReturnAmount -= 1n)],
 		["wrong route amount", (p) => (p.route.description.amount += 1n)],
 		["missing program", (p) => delete p.intent.cardProgram],
+		["conflicting quote program", (p) => (p.intent.quote = { programId: "silver-regional-na" })],
+		[
+			"untyped quote program",
+			(p) => {
+				delete p.intent.cardProgram;
+				p.intent.quote = { programId: "regional-new" };
+			},
+		],
 		["empty program id", (p) => (p.intent.cardProgram = "")],
 		["untyped program", (p) => (p.intent.cardProgram = "regional-new")],
 		["ambiguous program", (p) => (p.intent.cardProgram = "silver-carbon")],
