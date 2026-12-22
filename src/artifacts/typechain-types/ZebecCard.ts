@@ -23,60 +23,6 @@ import type {
   TypedContractMethod,
 } from "./common";
 
-export declare namespace ZebecCard {
-  export type FeeTierStruct = {
-    minAmount: BigNumberish;
-    maxAmount: BigNumberish;
-    fee: BigNumberish;
-  };
-
-  export type FeeTierStructOutput = [
-    minAmount: bigint,
-    maxAmount: bigint,
-    fee: bigint
-  ] & { minAmount: bigint; maxAmount: bigint; fee: bigint };
-
-  export type CardConfigStruct = {
-    nativeFee: BigNumberish;
-    nonNativeFee: BigNumberish;
-    revenueFee: BigNumberish;
-    counter: BigNumberish;
-    cardVault: AddressLike;
-    revenueVault: AddressLike;
-    commissionVault: AddressLike;
-    usdcAddress: AddressLike;
-    minCardAmount: BigNumberish;
-    maxCardAmount: BigNumberish;
-    dailyCardBuyLimit: BigNumberish;
-  };
-
-  export type CardConfigStructOutput = [
-    nativeFee: bigint,
-    nonNativeFee: bigint,
-    revenueFee: bigint,
-    counter: bigint,
-    cardVault: string,
-    revenueVault: string,
-    commissionVault: string,
-    usdcAddress: string,
-    minCardAmount: bigint,
-    maxCardAmount: bigint,
-    dailyCardBuyLimit: bigint
-  ] & {
-    nativeFee: bigint;
-    nonNativeFee: bigint;
-    revenueFee: bigint;
-    counter: bigint;
-    cardVault: string;
-    revenueVault: string;
-    commissionVault: string;
-    usdcAddress: string;
-    minCardAmount: bigint;
-    maxCardAmount: bigint;
-    dailyCardBuyLimit: bigint;
-  };
-}
-
 export declare namespace IAggregationRouterV6 {
   export type SwapDescriptionStruct = {
     srcToken: AddressLike;
@@ -110,367 +56,60 @@ export declare namespace IAggregationRouterV6 {
 export interface ZebecCardInterface extends Interface {
   getFunction(
     nameOrSignature:
-      | "UPGRADE_INTERFACE_VERSION"
-      | "aavePool"
-      | "buyCard"
-      | "buyCardDirect"
-      | "cardBalances"
+      | "buyCardDirectV2"
       | "cardConfig"
-      | "cardPurchases"
-      | "depositUsdc"
-      | "feeTiers"
-      | "generateYield"
-      | "getCustomTokenFee"
-      | "getFee"
-      | "getFeeTiers"
-      | "getReloadableFee"
-      | "initialize"
-      | "oneInchRouter"
-      | "owner"
-      | "proxiableUUID"
-      | "reloadableFee"
-      | "renounceOwnership"
-      | "setCardVault"
-      | "setComissionVault"
-      | "setCustomTokenFee"
-      | "setDailyCardBuyLimit"
-      | "setFee"
-      | "setFeeArray"
-      | "setMaxCardAmount"
-      | "setMinCardAmount"
-      | "setNativeFee"
-      | "setNonNativeFee"
-      | "setReloadableFee"
-      | "setRevenueFee"
-      | "setRevenueVault"
-      | "setUsdcAddress"
-      | "swapAndBuy"
-      | "swapAndDeposit"
-      | "transferOwnership"
-      | "upgradeToAndCall"
+      | "swapAndBuyV2"
       | "wEth"
-      | "withdraw"
-      | "withdrawYield"
-      | "zebecToken"
+      | "nonces"
+      | "admin"
   ): FunctionFragment;
 
-  getEvent(
-    nameOrSignatureOrTopic:
-      | "CardPurchased"
-      | "Deposited"
-      | "Initialized"
-      | "OwnershipTransferred"
-      | "Swapped"
-      | "Upgraded"
-      | "WithdrawYield"
-      | "Withdrawn"
-  ): EventFragment;
+  getEvent(nameOrSignatureOrTopic: "CardPurchased"): EventFragment;
 
   encodeFunctionData(
-    functionFragment: "UPGRADE_INTERFACE_VERSION",
-    values?: undefined
-  ): string;
-  encodeFunctionData(functionFragment: "aavePool", values?: undefined): string;
-  encodeFunctionData(
-    functionFragment: "buyCard",
-    values: [BigNumberish, string, string]
-  ): string;
-  encodeFunctionData(
-    functionFragment: "buyCardDirect",
-    values: [BigNumberish, string, string]
-  ): string;
-  encodeFunctionData(
-    functionFragment: "cardBalances",
-    values: [AddressLike]
+    functionFragment: "buyCardDirectV2",
+    values: [
+      BigNumberish,
+      BigNumberish,
+      BigNumberish,
+      string,
+      string,
+      BytesLike
+    ]
   ): string;
   encodeFunctionData(
     functionFragment: "cardConfig",
     values?: undefined
   ): string;
   encodeFunctionData(
-    functionFragment: "cardPurchases",
-    values: [AddressLike]
-  ): string;
-  encodeFunctionData(
-    functionFragment: "depositUsdc",
-    values: [BigNumberish]
-  ): string;
-  encodeFunctionData(
-    functionFragment: "feeTiers",
-    values: [BigNumberish]
-  ): string;
-  encodeFunctionData(
-    functionFragment: "generateYield",
-    values: [BigNumberish]
-  ): string;
-  encodeFunctionData(
-    functionFragment: "getCustomTokenFee",
-    values: [AddressLike]
-  ): string;
-  encodeFunctionData(
-    functionFragment: "getFee",
-    values: [BigNumberish]
-  ): string;
-  encodeFunctionData(
-    functionFragment: "getFeeTiers",
-    values?: undefined
-  ): string;
-  encodeFunctionData(
-    functionFragment: "getReloadableFee",
-    values?: undefined
-  ): string;
-  encodeFunctionData(
-    functionFragment: "initialize",
-    values: [
-      ZebecCard.CardConfigStruct,
-      ZebecCard.FeeTierStruct[],
-      AddressLike,
-      AddressLike,
-      AddressLike,
-      AddressLike
-    ]
-  ): string;
-  encodeFunctionData(
-    functionFragment: "oneInchRouter",
-    values?: undefined
-  ): string;
-  encodeFunctionData(functionFragment: "owner", values?: undefined): string;
-  encodeFunctionData(
-    functionFragment: "proxiableUUID",
-    values?: undefined
-  ): string;
-  encodeFunctionData(
-    functionFragment: "reloadableFee",
-    values?: undefined
-  ): string;
-  encodeFunctionData(
-    functionFragment: "renounceOwnership",
-    values?: undefined
-  ): string;
-  encodeFunctionData(
-    functionFragment: "setCardVault",
-    values: [AddressLike]
-  ): string;
-  encodeFunctionData(
-    functionFragment: "setComissionVault",
-    values: [AddressLike]
-  ): string;
-  encodeFunctionData(
-    functionFragment: "setCustomTokenFee",
-    values: [AddressLike, BigNumberish]
-  ): string;
-  encodeFunctionData(
-    functionFragment: "setDailyCardBuyLimit",
-    values: [BigNumberish]
-  ): string;
-  encodeFunctionData(
-    functionFragment: "setFee",
-    values: [BigNumberish, BigNumberish, BigNumberish]
-  ): string;
-  encodeFunctionData(
-    functionFragment: "setFeeArray",
-    values: [ZebecCard.FeeTierStruct[]]
-  ): string;
-  encodeFunctionData(
-    functionFragment: "setMaxCardAmount",
-    values: [BigNumberish]
-  ): string;
-  encodeFunctionData(
-    functionFragment: "setMinCardAmount",
-    values: [BigNumberish]
-  ): string;
-  encodeFunctionData(
-    functionFragment: "setNativeFee",
-    values: [BigNumberish]
-  ): string;
-  encodeFunctionData(
-    functionFragment: "setNonNativeFee",
-    values: [BigNumberish]
-  ): string;
-  encodeFunctionData(
-    functionFragment: "setReloadableFee",
-    values: [BigNumberish]
-  ): string;
-  encodeFunctionData(
-    functionFragment: "setRevenueFee",
-    values: [BigNumberish]
-  ): string;
-  encodeFunctionData(
-    functionFragment: "setRevenueVault",
-    values: [AddressLike]
-  ): string;
-  encodeFunctionData(
-    functionFragment: "setUsdcAddress",
-    values: [AddressLike]
-  ): string;
-  encodeFunctionData(
-    functionFragment: "swapAndBuy",
+    functionFragment: "swapAndBuyV2",
     values: [
       AddressLike,
       IAggregationRouterV6.SwapDescriptionStruct,
       BytesLike,
+      BigNumberish,
+      BigNumberish,
       string,
-      string
+      string,
+      BytesLike
     ]
   ): string;
-  encodeFunctionData(
-    functionFragment: "swapAndDeposit",
-    values: [AddressLike, IAggregationRouterV6.SwapDescriptionStruct, BytesLike]
-  ): string;
-  encodeFunctionData(
-    functionFragment: "transferOwnership",
-    values: [AddressLike]
-  ): string;
-  encodeFunctionData(
-    functionFragment: "upgradeToAndCall",
-    values: [AddressLike, BytesLike]
-  ): string;
   encodeFunctionData(functionFragment: "wEth", values?: undefined): string;
-  encodeFunctionData(
-    functionFragment: "withdraw",
-    values: [BigNumberish]
-  ): string;
-  encodeFunctionData(
-    functionFragment: "withdrawYield",
-    values: [BigNumberish]
-  ): string;
-  encodeFunctionData(
-    functionFragment: "zebecToken",
-    values?: undefined
-  ): string;
+  encodeFunctionData(functionFragment: "nonces", values: [AddressLike]): string;
+  encodeFunctionData(functionFragment: "admin", values?: undefined): string;
 
   decodeFunctionResult(
-    functionFragment: "UPGRADE_INTERFACE_VERSION",
-    data: BytesLike
-  ): Result;
-  decodeFunctionResult(functionFragment: "aavePool", data: BytesLike): Result;
-  decodeFunctionResult(functionFragment: "buyCard", data: BytesLike): Result;
-  decodeFunctionResult(
-    functionFragment: "buyCardDirect",
-    data: BytesLike
-  ): Result;
-  decodeFunctionResult(
-    functionFragment: "cardBalances",
+    functionFragment: "buyCardDirectV2",
     data: BytesLike
   ): Result;
   decodeFunctionResult(functionFragment: "cardConfig", data: BytesLike): Result;
   decodeFunctionResult(
-    functionFragment: "cardPurchases",
-    data: BytesLike
-  ): Result;
-  decodeFunctionResult(
-    functionFragment: "depositUsdc",
-    data: BytesLike
-  ): Result;
-  decodeFunctionResult(functionFragment: "feeTiers", data: BytesLike): Result;
-  decodeFunctionResult(
-    functionFragment: "generateYield",
-    data: BytesLike
-  ): Result;
-  decodeFunctionResult(
-    functionFragment: "getCustomTokenFee",
-    data: BytesLike
-  ): Result;
-  decodeFunctionResult(functionFragment: "getFee", data: BytesLike): Result;
-  decodeFunctionResult(
-    functionFragment: "getFeeTiers",
-    data: BytesLike
-  ): Result;
-  decodeFunctionResult(
-    functionFragment: "getReloadableFee",
-    data: BytesLike
-  ): Result;
-  decodeFunctionResult(functionFragment: "initialize", data: BytesLike): Result;
-  decodeFunctionResult(
-    functionFragment: "oneInchRouter",
-    data: BytesLike
-  ): Result;
-  decodeFunctionResult(functionFragment: "owner", data: BytesLike): Result;
-  decodeFunctionResult(
-    functionFragment: "proxiableUUID",
-    data: BytesLike
-  ): Result;
-  decodeFunctionResult(
-    functionFragment: "reloadableFee",
-    data: BytesLike
-  ): Result;
-  decodeFunctionResult(
-    functionFragment: "renounceOwnership",
-    data: BytesLike
-  ): Result;
-  decodeFunctionResult(
-    functionFragment: "setCardVault",
-    data: BytesLike
-  ): Result;
-  decodeFunctionResult(
-    functionFragment: "setComissionVault",
-    data: BytesLike
-  ): Result;
-  decodeFunctionResult(
-    functionFragment: "setCustomTokenFee",
-    data: BytesLike
-  ): Result;
-  decodeFunctionResult(
-    functionFragment: "setDailyCardBuyLimit",
-    data: BytesLike
-  ): Result;
-  decodeFunctionResult(functionFragment: "setFee", data: BytesLike): Result;
-  decodeFunctionResult(
-    functionFragment: "setFeeArray",
-    data: BytesLike
-  ): Result;
-  decodeFunctionResult(
-    functionFragment: "setMaxCardAmount",
-    data: BytesLike
-  ): Result;
-  decodeFunctionResult(
-    functionFragment: "setMinCardAmount",
-    data: BytesLike
-  ): Result;
-  decodeFunctionResult(
-    functionFragment: "setNativeFee",
-    data: BytesLike
-  ): Result;
-  decodeFunctionResult(
-    functionFragment: "setNonNativeFee",
-    data: BytesLike
-  ): Result;
-  decodeFunctionResult(
-    functionFragment: "setReloadableFee",
-    data: BytesLike
-  ): Result;
-  decodeFunctionResult(
-    functionFragment: "setRevenueFee",
-    data: BytesLike
-  ): Result;
-  decodeFunctionResult(
-    functionFragment: "setRevenueVault",
-    data: BytesLike
-  ): Result;
-  decodeFunctionResult(
-    functionFragment: "setUsdcAddress",
-    data: BytesLike
-  ): Result;
-  decodeFunctionResult(functionFragment: "swapAndBuy", data: BytesLike): Result;
-  decodeFunctionResult(
-    functionFragment: "swapAndDeposit",
-    data: BytesLike
-  ): Result;
-  decodeFunctionResult(
-    functionFragment: "transferOwnership",
-    data: BytesLike
-  ): Result;
-  decodeFunctionResult(
-    functionFragment: "upgradeToAndCall",
+    functionFragment: "swapAndBuyV2",
     data: BytesLike
   ): Result;
   decodeFunctionResult(functionFragment: "wEth", data: BytesLike): Result;
-  decodeFunctionResult(functionFragment: "withdraw", data: BytesLike): Result;
-  decodeFunctionResult(
-    functionFragment: "withdrawYield",
-    data: BytesLike
-  ): Result;
-  decodeFunctionResult(functionFragment: "zebecToken", data: BytesLike): Result;
+  decodeFunctionResult(functionFragment: "nonces", data: BytesLike): Result;
+  decodeFunctionResult(functionFragment: "admin", data: BytesLike): Result;
 }
 
 export namespace CardPurchasedEvent {
@@ -497,113 +136,6 @@ export namespace CardPurchasedEvent {
     cardType: string;
     userEmail: string;
     purchasedAt: bigint;
-  }
-  export type Event = TypedContractEvent<InputTuple, OutputTuple, OutputObject>;
-  export type Filter = TypedDeferredTopicFilter<Event>;
-  export type Log = TypedEventLog<Event>;
-  export type LogDescription = TypedLogDescription<Event>;
-}
-
-export namespace DepositedEvent {
-  export type InputTuple = [from: AddressLike, amount: BigNumberish];
-  export type OutputTuple = [from: string, amount: bigint];
-  export interface OutputObject {
-    from: string;
-    amount: bigint;
-  }
-  export type Event = TypedContractEvent<InputTuple, OutputTuple, OutputObject>;
-  export type Filter = TypedDeferredTopicFilter<Event>;
-  export type Log = TypedEventLog<Event>;
-  export type LogDescription = TypedLogDescription<Event>;
-}
-
-export namespace InitializedEvent {
-  export type InputTuple = [version: BigNumberish];
-  export type OutputTuple = [version: bigint];
-  export interface OutputObject {
-    version: bigint;
-  }
-  export type Event = TypedContractEvent<InputTuple, OutputTuple, OutputObject>;
-  export type Filter = TypedDeferredTopicFilter<Event>;
-  export type Log = TypedEventLog<Event>;
-  export type LogDescription = TypedLogDescription<Event>;
-}
-
-export namespace OwnershipTransferredEvent {
-  export type InputTuple = [previousOwner: AddressLike, newOwner: AddressLike];
-  export type OutputTuple = [previousOwner: string, newOwner: string];
-  export interface OutputObject {
-    previousOwner: string;
-    newOwner: string;
-  }
-  export type Event = TypedContractEvent<InputTuple, OutputTuple, OutputObject>;
-  export type Filter = TypedDeferredTopicFilter<Event>;
-  export type Log = TypedEventLog<Event>;
-  export type LogDescription = TypedLogDescription<Event>;
-}
-
-export namespace SwappedEvent {
-  export type InputTuple = [
-    from: AddressLike,
-    srcToken: AddressLike,
-    amount: BigNumberish,
-    spentAmount: BigNumberish,
-    returnAmount: BigNumberish,
-    feeAmount: BigNumberish
-  ];
-  export type OutputTuple = [
-    from: string,
-    srcToken: string,
-    amount: bigint,
-    spentAmount: bigint,
-    returnAmount: bigint,
-    feeAmount: bigint
-  ];
-  export interface OutputObject {
-    from: string;
-    srcToken: string;
-    amount: bigint;
-    spentAmount: bigint;
-    returnAmount: bigint;
-    feeAmount: bigint;
-  }
-  export type Event = TypedContractEvent<InputTuple, OutputTuple, OutputObject>;
-  export type Filter = TypedDeferredTopicFilter<Event>;
-  export type Log = TypedEventLog<Event>;
-  export type LogDescription = TypedLogDescription<Event>;
-}
-
-export namespace UpgradedEvent {
-  export type InputTuple = [implementation: AddressLike];
-  export type OutputTuple = [implementation: string];
-  export interface OutputObject {
-    implementation: string;
-  }
-  export type Event = TypedContractEvent<InputTuple, OutputTuple, OutputObject>;
-  export type Filter = TypedDeferredTopicFilter<Event>;
-  export type Log = TypedEventLog<Event>;
-  export type LogDescription = TypedLogDescription<Event>;
-}
-
-export namespace WithdrawYieldEvent {
-  export type InputTuple = [from: AddressLike, withdrawnAmount: BigNumberish];
-  export type OutputTuple = [from: string, withdrawnAmount: bigint];
-  export interface OutputObject {
-    from: string;
-    withdrawnAmount: bigint;
-  }
-  export type Event = TypedContractEvent<InputTuple, OutputTuple, OutputObject>;
-  export type Filter = TypedDeferredTopicFilter<Event>;
-  export type Log = TypedEventLog<Event>;
-  export type LogDescription = TypedLogDescription<Event>;
-}
-
-export namespace WithdrawnEvent {
-  export type InputTuple = [from: AddressLike, withdrawnAmount: BigNumberish];
-  export type OutputTuple = [from: string, withdrawnAmount: bigint];
-  export interface OutputObject {
-    from: string;
-    withdrawnAmount: bigint;
   }
   export type Event = TypedContractEvent<InputTuple, OutputTuple, OutputObject>;
   export type Filter = TypedDeferredTopicFilter<Event>;
@@ -654,23 +186,18 @@ export interface ZebecCard extends BaseContract {
     event?: TCEvent
   ): Promise<this>;
 
-  UPGRADE_INTERFACE_VERSION: TypedContractMethod<[], [string], "view">;
-
-  aavePool: TypedContractMethod<[], [string], "view">;
-
-  buyCard: TypedContractMethod<
-    [amount: BigNumberish, cardType: string, userEmail: string],
+  buyCardDirectV2: TypedContractMethod<
+    [
+      amount: BigNumberish,
+      feeAmount: BigNumberish,
+      validUntil: BigNumberish,
+      cardType: string,
+      userEmail: string,
+      signature: BytesLike
+    ],
     [void],
     "nonpayable"
   >;
-
-  buyCardDirect: TypedContractMethod<
-    [amount: BigNumberish, cardType: string, userEmail: string],
-    [void],
-    "nonpayable"
-  >;
-
-  cardBalances: TypedContractMethod<[arg0: AddressLike], [bigint], "view">;
 
   cardConfig: TypedContractMethod<
     [],
@@ -704,234 +231,45 @@ export interface ZebecCard extends BaseContract {
     "view"
   >;
 
-  cardPurchases: TypedContractMethod<
-    [arg0: AddressLike],
-    [
-      [bigint, bigint] & { unixInRecord: bigint; totalCardBoughtPerDay: bigint }
-    ],
-    "view"
-  >;
-
-  depositUsdc: TypedContractMethod<
-    [amount: BigNumberish],
-    [void],
-    "nonpayable"
-  >;
-
-  feeTiers: TypedContractMethod<
-    [arg0: BigNumberish],
-    [
-      [bigint, bigint, bigint] & {
-        minAmount: bigint;
-        maxAmount: bigint;
-        fee: bigint;
-      }
-    ],
-    "view"
-  >;
-
-  generateYield: TypedContractMethod<
-    [amount: BigNumberish],
-    [void],
-    "nonpayable"
-  >;
-
-  getCustomTokenFee: TypedContractMethod<
-    [tokenAddress: AddressLike],
-    [bigint],
-    "view"
-  >;
-
-  getFee: TypedContractMethod<[amount: BigNumberish], [bigint], "view">;
-
-  getFeeTiers: TypedContractMethod<
-    [],
-    [ZebecCard.FeeTierStructOutput[]],
-    "view"
-  >;
-
-  getReloadableFee: TypedContractMethod<[], [bigint], "view">;
-
-  initialize: TypedContractMethod<
-    [
-      card_config: ZebecCard.CardConfigStruct,
-      fee_tiers: ZebecCard.FeeTierStruct[],
-      inch_router: AddressLike,
-      weth: AddressLike,
-      zbc_token: AddressLike,
-      aave_pool: AddressLike
-    ],
-    [void],
-    "nonpayable"
-  >;
-
-  oneInchRouter: TypedContractMethod<[], [string], "view">;
-
-  owner: TypedContractMethod<[], [string], "view">;
-
-  proxiableUUID: TypedContractMethod<[], [string], "view">;
-
-  reloadableFee: TypedContractMethod<[], [bigint], "view">;
-
-  renounceOwnership: TypedContractMethod<[], [void], "nonpayable">;
-
-  setCardVault: TypedContractMethod<
-    [cardVault: AddressLike],
-    [void],
-    "nonpayable"
-  >;
-
-  setComissionVault: TypedContractMethod<
-    [commissionVault: AddressLike],
-    [void],
-    "nonpayable"
-  >;
-
-  setCustomTokenFee: TypedContractMethod<
-    [tokenAddress: AddressLike, customizedFee: BigNumberish],
-    [void],
-    "nonpayable"
-  >;
-
-  setDailyCardBuyLimit: TypedContractMethod<
-    [dailyCardBuyLimit: BigNumberish],
-    [void],
-    "nonpayable"
-  >;
-
-  setFee: TypedContractMethod<
-    [minAmount: BigNumberish, maxAmount: BigNumberish, fee: BigNumberish],
-    [void],
-    "nonpayable"
-  >;
-
-  setFeeArray: TypedContractMethod<
-    [newTiers: ZebecCard.FeeTierStruct[]],
-    [void],
-    "nonpayable"
-  >;
-
-  setMaxCardAmount: TypedContractMethod<
-    [maxAmount: BigNumberish],
-    [void],
-    "nonpayable"
-  >;
-
-  setMinCardAmount: TypedContractMethod<
-    [minAmount: BigNumberish],
-    [void],
-    "nonpayable"
-  >;
-
-  setNativeFee: TypedContractMethod<
-    [nativeFee: BigNumberish],
-    [void],
-    "nonpayable"
-  >;
-
-  setNonNativeFee: TypedContractMethod<
-    [nonNativeFee: BigNumberish],
-    [void],
-    "nonpayable"
-  >;
-
-  setReloadableFee: TypedContractMethod<
-    [fee: BigNumberish],
-    [void],
-    "nonpayable"
-  >;
-
-  setRevenueFee: TypedContractMethod<
-    [revenueFee: BigNumberish],
-    [void],
-    "nonpayable"
-  >;
-
-  setRevenueVault: TypedContractMethod<
-    [revenueVault: AddressLike],
-    [void],
-    "nonpayable"
-  >;
-
-  setUsdcAddress: TypedContractMethod<
-    [usdcAddress: AddressLike],
-    [void],
-    "nonpayable"
-  >;
-
-  swapAndBuy: TypedContractMethod<
+  swapAndBuyV2: TypedContractMethod<
     [
       executor: AddressLike,
       desc: IAggregationRouterV6.SwapDescriptionStruct,
       routeData: BytesLike,
+      feeAmount: BigNumberish,
+      validUntil: BigNumberish,
       cardType: string,
-      userEmail: string
+      userEmail: string,
+      signature: BytesLike
     ],
-    [void],
-    "payable"
-  >;
-
-  swapAndDeposit: TypedContractMethod<
-    [
-      executor: AddressLike,
-      desc: IAggregationRouterV6.SwapDescriptionStruct,
-      routeData: BytesLike
-    ],
-    [void],
-    "payable"
-  >;
-
-  transferOwnership: TypedContractMethod<
-    [newOwner: AddressLike],
-    [void],
-    "nonpayable"
-  >;
-
-  upgradeToAndCall: TypedContractMethod<
-    [newImplementation: AddressLike, data: BytesLike],
     [void],
     "payable"
   >;
 
   wEth: TypedContractMethod<[], [string], "view">;
 
-  withdraw: TypedContractMethod<[amount: BigNumberish], [void], "nonpayable">;
+  nonces: TypedContractMethod<[user: AddressLike], [bigint], "view">;
 
-  withdrawYield: TypedContractMethod<
-    [amount: BigNumberish],
-    [void],
-    "nonpayable"
-  >;
-
-  zebecToken: TypedContractMethod<[], [string], "view">;
+  admin: TypedContractMethod<[], [string], "view">;
 
   getFunction<T extends ContractMethod = ContractMethod>(
     key: string | FunctionFragment
   ): T;
 
   getFunction(
-    nameOrSignature: "UPGRADE_INTERFACE_VERSION"
-  ): TypedContractMethod<[], [string], "view">;
-  getFunction(
-    nameOrSignature: "aavePool"
-  ): TypedContractMethod<[], [string], "view">;
-  getFunction(
-    nameOrSignature: "buyCard"
+    nameOrSignature: "buyCardDirectV2"
   ): TypedContractMethod<
-    [amount: BigNumberish, cardType: string, userEmail: string],
+    [
+      amount: BigNumberish,
+      feeAmount: BigNumberish,
+      validUntil: BigNumberish,
+      cardType: string,
+      userEmail: string,
+      signature: BytesLike
+    ],
     [void],
     "nonpayable"
   >;
-  getFunction(
-    nameOrSignature: "buyCardDirect"
-  ): TypedContractMethod<
-    [amount: BigNumberish, cardType: string, userEmail: string],
-    [void],
-    "nonpayable"
-  >;
-  getFunction(
-    nameOrSignature: "cardBalances"
-  ): TypedContractMethod<[arg0: AddressLike], [bigint], "view">;
   getFunction(
     nameOrSignature: "cardConfig"
   ): TypedContractMethod<
@@ -966,163 +304,18 @@ export interface ZebecCard extends BaseContract {
     "view"
   >;
   getFunction(
-    nameOrSignature: "cardPurchases"
-  ): TypedContractMethod<
-    [arg0: AddressLike],
-    [
-      [bigint, bigint] & { unixInRecord: bigint; totalCardBoughtPerDay: bigint }
-    ],
-    "view"
-  >;
-  getFunction(
-    nameOrSignature: "depositUsdc"
-  ): TypedContractMethod<[amount: BigNumberish], [void], "nonpayable">;
-  getFunction(
-    nameOrSignature: "feeTiers"
-  ): TypedContractMethod<
-    [arg0: BigNumberish],
-    [
-      [bigint, bigint, bigint] & {
-        minAmount: bigint;
-        maxAmount: bigint;
-        fee: bigint;
-      }
-    ],
-    "view"
-  >;
-  getFunction(
-    nameOrSignature: "generateYield"
-  ): TypedContractMethod<[amount: BigNumberish], [void], "nonpayable">;
-  getFunction(
-    nameOrSignature: "getCustomTokenFee"
-  ): TypedContractMethod<[tokenAddress: AddressLike], [bigint], "view">;
-  getFunction(
-    nameOrSignature: "getFee"
-  ): TypedContractMethod<[amount: BigNumberish], [bigint], "view">;
-  getFunction(
-    nameOrSignature: "getFeeTiers"
-  ): TypedContractMethod<[], [ZebecCard.FeeTierStructOutput[]], "view">;
-  getFunction(
-    nameOrSignature: "getReloadableFee"
-  ): TypedContractMethod<[], [bigint], "view">;
-  getFunction(
-    nameOrSignature: "initialize"
-  ): TypedContractMethod<
-    [
-      card_config: ZebecCard.CardConfigStruct,
-      fee_tiers: ZebecCard.FeeTierStruct[],
-      inch_router: AddressLike,
-      weth: AddressLike,
-      zbc_token: AddressLike,
-      aave_pool: AddressLike
-    ],
-    [void],
-    "nonpayable"
-  >;
-  getFunction(
-    nameOrSignature: "oneInchRouter"
-  ): TypedContractMethod<[], [string], "view">;
-  getFunction(
-    nameOrSignature: "owner"
-  ): TypedContractMethod<[], [string], "view">;
-  getFunction(
-    nameOrSignature: "proxiableUUID"
-  ): TypedContractMethod<[], [string], "view">;
-  getFunction(
-    nameOrSignature: "reloadableFee"
-  ): TypedContractMethod<[], [bigint], "view">;
-  getFunction(
-    nameOrSignature: "renounceOwnership"
-  ): TypedContractMethod<[], [void], "nonpayable">;
-  getFunction(
-    nameOrSignature: "setCardVault"
-  ): TypedContractMethod<[cardVault: AddressLike], [void], "nonpayable">;
-  getFunction(
-    nameOrSignature: "setComissionVault"
-  ): TypedContractMethod<[commissionVault: AddressLike], [void], "nonpayable">;
-  getFunction(
-    nameOrSignature: "setCustomTokenFee"
-  ): TypedContractMethod<
-    [tokenAddress: AddressLike, customizedFee: BigNumberish],
-    [void],
-    "nonpayable"
-  >;
-  getFunction(
-    nameOrSignature: "setDailyCardBuyLimit"
-  ): TypedContractMethod<
-    [dailyCardBuyLimit: BigNumberish],
-    [void],
-    "nonpayable"
-  >;
-  getFunction(
-    nameOrSignature: "setFee"
-  ): TypedContractMethod<
-    [minAmount: BigNumberish, maxAmount: BigNumberish, fee: BigNumberish],
-    [void],
-    "nonpayable"
-  >;
-  getFunction(
-    nameOrSignature: "setFeeArray"
-  ): TypedContractMethod<
-    [newTiers: ZebecCard.FeeTierStruct[]],
-    [void],
-    "nonpayable"
-  >;
-  getFunction(
-    nameOrSignature: "setMaxCardAmount"
-  ): TypedContractMethod<[maxAmount: BigNumberish], [void], "nonpayable">;
-  getFunction(
-    nameOrSignature: "setMinCardAmount"
-  ): TypedContractMethod<[minAmount: BigNumberish], [void], "nonpayable">;
-  getFunction(
-    nameOrSignature: "setNativeFee"
-  ): TypedContractMethod<[nativeFee: BigNumberish], [void], "nonpayable">;
-  getFunction(
-    nameOrSignature: "setNonNativeFee"
-  ): TypedContractMethod<[nonNativeFee: BigNumberish], [void], "nonpayable">;
-  getFunction(
-    nameOrSignature: "setReloadableFee"
-  ): TypedContractMethod<[fee: BigNumberish], [void], "nonpayable">;
-  getFunction(
-    nameOrSignature: "setRevenueFee"
-  ): TypedContractMethod<[revenueFee: BigNumberish], [void], "nonpayable">;
-  getFunction(
-    nameOrSignature: "setRevenueVault"
-  ): TypedContractMethod<[revenueVault: AddressLike], [void], "nonpayable">;
-  getFunction(
-    nameOrSignature: "setUsdcAddress"
-  ): TypedContractMethod<[usdcAddress: AddressLike], [void], "nonpayable">;
-  getFunction(
-    nameOrSignature: "swapAndBuy"
+    nameOrSignature: "swapAndBuyV2"
   ): TypedContractMethod<
     [
       executor: AddressLike,
       desc: IAggregationRouterV6.SwapDescriptionStruct,
       routeData: BytesLike,
+      feeAmount: BigNumberish,
+      validUntil: BigNumberish,
       cardType: string,
-      userEmail: string
+      userEmail: string,
+      signature: BytesLike
     ],
-    [void],
-    "payable"
-  >;
-  getFunction(
-    nameOrSignature: "swapAndDeposit"
-  ): TypedContractMethod<
-    [
-      executor: AddressLike,
-      desc: IAggregationRouterV6.SwapDescriptionStruct,
-      routeData: BytesLike
-    ],
-    [void],
-    "payable"
-  >;
-  getFunction(
-    nameOrSignature: "transferOwnership"
-  ): TypedContractMethod<[newOwner: AddressLike], [void], "nonpayable">;
-  getFunction(
-    nameOrSignature: "upgradeToAndCall"
-  ): TypedContractMethod<
-    [newImplementation: AddressLike, data: BytesLike],
     [void],
     "payable"
   >;
@@ -1130,13 +323,10 @@ export interface ZebecCard extends BaseContract {
     nameOrSignature: "wEth"
   ): TypedContractMethod<[], [string], "view">;
   getFunction(
-    nameOrSignature: "withdraw"
-  ): TypedContractMethod<[amount: BigNumberish], [void], "nonpayable">;
+    nameOrSignature: "nonces"
+  ): TypedContractMethod<[user: AddressLike], [bigint], "view">;
   getFunction(
-    nameOrSignature: "withdrawYield"
-  ): TypedContractMethod<[amount: BigNumberish], [void], "nonpayable">;
-  getFunction(
-    nameOrSignature: "zebecToken"
+    nameOrSignature: "admin"
   ): TypedContractMethod<[], [string], "view">;
 
   getEvent(
@@ -1145,55 +335,6 @@ export interface ZebecCard extends BaseContract {
     CardPurchasedEvent.InputTuple,
     CardPurchasedEvent.OutputTuple,
     CardPurchasedEvent.OutputObject
-  >;
-  getEvent(
-    key: "Deposited"
-  ): TypedContractEvent<
-    DepositedEvent.InputTuple,
-    DepositedEvent.OutputTuple,
-    DepositedEvent.OutputObject
-  >;
-  getEvent(
-    key: "Initialized"
-  ): TypedContractEvent<
-    InitializedEvent.InputTuple,
-    InitializedEvent.OutputTuple,
-    InitializedEvent.OutputObject
-  >;
-  getEvent(
-    key: "OwnershipTransferred"
-  ): TypedContractEvent<
-    OwnershipTransferredEvent.InputTuple,
-    OwnershipTransferredEvent.OutputTuple,
-    OwnershipTransferredEvent.OutputObject
-  >;
-  getEvent(
-    key: "Swapped"
-  ): TypedContractEvent<
-    SwappedEvent.InputTuple,
-    SwappedEvent.OutputTuple,
-    SwappedEvent.OutputObject
-  >;
-  getEvent(
-    key: "Upgraded"
-  ): TypedContractEvent<
-    UpgradedEvent.InputTuple,
-    UpgradedEvent.OutputTuple,
-    UpgradedEvent.OutputObject
-  >;
-  getEvent(
-    key: "WithdrawYield"
-  ): TypedContractEvent<
-    WithdrawYieldEvent.InputTuple,
-    WithdrawYieldEvent.OutputTuple,
-    WithdrawYieldEvent.OutputObject
-  >;
-  getEvent(
-    key: "Withdrawn"
-  ): TypedContractEvent<
-    WithdrawnEvent.InputTuple,
-    WithdrawnEvent.OutputTuple,
-    WithdrawnEvent.OutputObject
   >;
 
   filters: {
@@ -1206,83 +347,6 @@ export interface ZebecCard extends BaseContract {
       CardPurchasedEvent.InputTuple,
       CardPurchasedEvent.OutputTuple,
       CardPurchasedEvent.OutputObject
-    >;
-
-    "Deposited(address,uint256)": TypedContractEvent<
-      DepositedEvent.InputTuple,
-      DepositedEvent.OutputTuple,
-      DepositedEvent.OutputObject
-    >;
-    Deposited: TypedContractEvent<
-      DepositedEvent.InputTuple,
-      DepositedEvent.OutputTuple,
-      DepositedEvent.OutputObject
-    >;
-
-    "Initialized(uint64)": TypedContractEvent<
-      InitializedEvent.InputTuple,
-      InitializedEvent.OutputTuple,
-      InitializedEvent.OutputObject
-    >;
-    Initialized: TypedContractEvent<
-      InitializedEvent.InputTuple,
-      InitializedEvent.OutputTuple,
-      InitializedEvent.OutputObject
-    >;
-
-    "OwnershipTransferred(address,address)": TypedContractEvent<
-      OwnershipTransferredEvent.InputTuple,
-      OwnershipTransferredEvent.OutputTuple,
-      OwnershipTransferredEvent.OutputObject
-    >;
-    OwnershipTransferred: TypedContractEvent<
-      OwnershipTransferredEvent.InputTuple,
-      OwnershipTransferredEvent.OutputTuple,
-      OwnershipTransferredEvent.OutputObject
-    >;
-
-    "Swapped(address,address,uint256,uint256,uint256,uint256)": TypedContractEvent<
-      SwappedEvent.InputTuple,
-      SwappedEvent.OutputTuple,
-      SwappedEvent.OutputObject
-    >;
-    Swapped: TypedContractEvent<
-      SwappedEvent.InputTuple,
-      SwappedEvent.OutputTuple,
-      SwappedEvent.OutputObject
-    >;
-
-    "Upgraded(address)": TypedContractEvent<
-      UpgradedEvent.InputTuple,
-      UpgradedEvent.OutputTuple,
-      UpgradedEvent.OutputObject
-    >;
-    Upgraded: TypedContractEvent<
-      UpgradedEvent.InputTuple,
-      UpgradedEvent.OutputTuple,
-      UpgradedEvent.OutputObject
-    >;
-
-    "WithdrawYield(address,uint256)": TypedContractEvent<
-      WithdrawYieldEvent.InputTuple,
-      WithdrawYieldEvent.OutputTuple,
-      WithdrawYieldEvent.OutputObject
-    >;
-    WithdrawYield: TypedContractEvent<
-      WithdrawYieldEvent.InputTuple,
-      WithdrawYieldEvent.OutputTuple,
-      WithdrawYieldEvent.OutputObject
-    >;
-
-    "Withdrawn(address,uint256)": TypedContractEvent<
-      WithdrawnEvent.InputTuple,
-      WithdrawnEvent.OutputTuple,
-      WithdrawnEvent.OutputObject
-    >;
-    Withdrawn: TypedContractEvent<
-      WithdrawnEvent.InputTuple,
-      WithdrawnEvent.OutputTuple,
-      WithdrawnEvent.OutputObject
     >;
   };
 }

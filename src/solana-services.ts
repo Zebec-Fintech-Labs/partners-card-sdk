@@ -1,226 +1,200 @@
 import crypto from "crypto";
+import { ethers } from "ethers";
 
-import { InvalidEmailError, SwapQuoteUnavailableError } from "./errors";
-import { ZebecCardAPIService } from "./services";
-import {
-	CardProgramWithUserRegion,
-	CardToken,
-	CountryCode,
-	Deposit,
-	FetchQuoteParams,
-	Money,
-	Order,
-	OrderCardRequest,
-	OrderWithExtraInfo,
-	Quote,
-	Receipt,
-	Recipient,
-} from "./types";
-import { isEmailValid } from "./utils";
+import { SwapQuoteUnavailableError } from "./errors";
+import { contractTypeForProgram, programIdFor } from "./programs";
 
-/** Options for the Solana card service. */
-export type SolanaCardServiceOptions = {
-	sandbox?: boolean;
-	network?: "mainnet-beta" | "devnet";
-};
+/** Solana fields consumed from a pending Partner API order intent. */
+export interface SolanaFeeAuthorization {
+	intentId?: string;
+	/** Global purchase index bound to the signature. Confirm the intent with the same value. */
+	nextCardCounter: string | number;
+	signatureData: { messageBase64: string; signatureBase64: string };
+	paymentKind?: string;
+	/** Backend-built Jupiter transaction. The signature covers its exact swap instruction. */
+	swapTransactionBase64?: string;
+	/** Jupiter quote matching `swapTransactionBase64`. */
+	quoteResponse?: {
+		inputMint: string;
+		outputMint: string;
+		inAmount: string;
+		[key: string]: unknown;
+	};
+}
 
-/** Minimal structural interface so the companion Solana SDK stays optional. */
+export interface SolanaCardPurchase {
+	intent: {
+		intentId: string;
+		status: string;
+		/** Program ID, when the response includes it at the top level. */
+		cardProgram?: string;
+		/** The accepted quote. Its token amount is in base units. */
+		quote?: {
+			programId?: string;
+			/** Card being reloaded. Absent when issuing a new card. */
+			cardId?: string;
+			amount: { currencyCode: string };
+			payment: { chain: string; network: string; tokenAddress: string };
+			tokenAmountAtomic: string;
+			signingMessage?: string;
+		};
+		feeAuthorization?: SolanaFeeAuthorization;
+	};
+}
+
+export interface SolanaCardServiceOptions {
+	/** Read the profile with the same delegated Partner API session used to create the intent. */
+	getProfile(): Promise<{ email: string }>;
+}
+
+type SolanaPayload = { execute(options?: unknown): Promise<string> };
+
+/**
+ * The parts of `ZebecCardV2Service` (zebec-card-v2-sdk 3.0.3 or later) used here.
+ * Structural, so the companion Solana SDK stays optional.
+ */
 export type SolanaCardService = {
+	network: "mainnet-beta" | "devnet";
 	provider: {
 		publicKey?: { toBase58(): string };
 		wallet?: { publicKey?: { toBase58(): string } };
 	};
 	getNextCardIndex(): Promise<bigint>;
-	createSilverCard(
-		params: Record<string, unknown>,
-	): Promise<{ execute(options?: unknown): Promise<string> }>;
-	loadCarbonCard(
-		params: Record<string, unknown>,
-	): Promise<{ execute(options?: unknown): Promise<string> }>;
-	swapAndCreateSilverCard(
-		params: Record<string, unknown>,
-	): Promise<{ execute(options?: unknown): Promise<string> }>;
-	swapAndLoadCarbonCard(
-		params: Record<string, unknown>,
-	): Promise<{ execute(options?: unknown): Promise<string> }>;
+	getCardConfigInfo(): Promise<{ usdcMint: string | { toBase58(): string } }>;
+	buySilverCardV2(params: Record<string, unknown>): Promise<SolanaPayload>;
+	buyCarbonCardV2(params: Record<string, unknown>): Promise<SolanaPayload>;
 };
 
-/**
- * Partner card service for Solana. The service owns the direct-vs-swap
- * decision, while the v2 card SDK remains responsible for wallet signing and
- * transaction construction.
- */
-export class ZebecCardSolanaService {
-	private readonly apiService: ZebecCardAPIService;
-	readonly network: "mainnet-beta" | "devnet";
+const WSOL_MINT = "So11111111111111111111111111111111111111112";
+const USDC_DECIMALS = 6;
+// user (32) | data hash (32) | fee (u64) | purchase PDA (32) | valid until (i64), little-endian
+const SIGNED_MESSAGE_SIZE = 112;
 
+const publicKeyBytes = (address: string) =>
+	Buffer.from(ethers.getBytes(ethers.toBeHex(ethers.decodeBase58(address), 32)));
+
+/** Pays pending Solana intents using their backend-signed fee authorization. */
+export class ZebecCardSolanaService {
 	constructor(
 		readonly cardService: SolanaCardService,
-		apiConfig: { apiKey: string; encryptionKey: string },
-		options?: SolanaCardServiceOptions,
-	) {
-		this.network = options?.network || (options?.sandbox ? "devnet" : "mainnet-beta");
-		this.apiService = new ZebecCardAPIService(apiConfig, options?.sandbox);
-	}
+		private readonly options: SolanaCardServiceOptions,
+	) {}
 
-	async fetchQuote(params: Omit<FetchQuoteParams, "symbol"> & { token: string }) {
-		return this.apiService.fetchQuote({
-			symbol: params.token,
-			amount: params.amount,
-			type: params.type,
-			targetCurrency: params.targetCurrency,
-			chainName: params.chainName || "SOLANA",
-			platform: params.platform,
-			slippage: params.slippage,
-		});
-	}
+	/**
+	 * Resolves once the payment is finalized. Confirm the intent with both returned values.
+	 * A rejection after wallet approval is ambiguous: check the chain before paying again.
+	 */
+	async purchaseCard({
+		intent,
+	}: SolanaCardPurchase): Promise<{ signature: string; purchaseCounter: number }> {
+		const auth = intent.feeAuthorization;
+		if (
+			intent.status !== "PENDING" ||
+			!auth?.signatureData ||
+			(auth.intentId !== undefined && auth.intentId !== intent.intentId)
+		)
+			throw new Error("Expected a pending intent with its Solana fee authorization");
+		const quote = intent.quote;
+		if (!quote) throw new Error("Partner intent is missing its accepted quote");
+		const cardType = contractTypeForProgram(programIdFor(intent));
+		const reload = Boolean(quote.cardId);
+		if (!reload && /^Action: reload$/m.test(quote.signingMessage ?? ""))
+			throw new Error("Reload intent is missing its card ID");
+		if (reload && cardType !== "reloadable") throw new Error("Silver cards cannot be reloaded");
 
-	async fetchZebecCardProgram(countryCode: CountryCode): Promise<CardProgramWithUserRegion> {
-		return this.apiService.fetchZebecCardPrograms(countryCode);
-	}
+		const { provider, network } = this.cardService;
+		const buyer = (provider.publicKey ?? provider.wallet?.publicKey)?.toBase58();
+		if (!buyer) throw new Error("A connected Solana wallet is required");
+		if (
+			quote.payment.chain !== "SOLANA" ||
+			(quote.payment.network === "MAINNET") !== (network === "mainnet-beta")
+		)
+			throw new Error("Partner quote does not match the Solana network");
 
-	async purchaseCard(params: {
-		amount: string | number;
-		quote: Quote;
-		token: CardToken;
-		cardProgramId: string;
-		recipient: Recipient;
-		/**
-		 * Client-stable key reserved for retrying the future backend intent flow.
-		 * Version 1.1 does not yet submit this value to the card API.
-		 */
-		idempotencyKey?: string;
-		/** Wallet address. Defaults to the provider wallet public key. */
-		userAddress?: string;
-		reloadCardId?: string;
-	}): Promise<{ signature: string; orderDetail: OrderWithExtraInfo }> {
-		if (!isEmailValid(params.recipient.emailAddress)) {
-			throw new InvalidEmailError(params.recipient.emailAddress);
-		}
-		const cardPrograms = await this.apiService.fetchZebecCardPrograms(params.recipient.countryCode);
-		const cardProgram = cardPrograms.availablePrograms.find(
-			(program) => program.id === params.cardProgramId,
-		);
-		if (!cardProgram) throw new Error("Card program not supported for user's region");
-		this.validateQuote(params.quote, cardProgram.availableCurrencies);
+		const message = Buffer.from(auth.signatureData.messageBase64, "base64");
+		const signature = Buffer.from(auth.signatureData.signatureBase64, "base64");
+		if (message.length !== SIGNED_MESSAGE_SIZE || signature.length !== 64)
+			throw new Error("Unsupported Solana fee authorization layout");
+		if (!message.subarray(0, 32).equals(publicKeyBytes(buyer)))
+			throw new Error("Fee authorization does not match the connected wallet");
+		const validUntil = message.readBigInt64LE(104);
+		const assertFresh = () => {
+			if (validUntil <= BigInt(Math.floor(Date.now() / 1000)))
+				throw new Error("Fee authorization expired");
+		};
+		assertFresh();
 
-		const userAddress =
-			params.userAddress ||
-			this.cardService.provider.publicKey?.toBase58() ||
-			this.cardService.provider.wallet?.publicKey?.toBase58();
-		if (!userAddress) throw new Error("A Solana wallet public key is required");
-		const nextCardCounter = await this.cardService.getNextCardIndex();
-		const emailHash = crypto.createHash("sha256").update(params.recipient.emailAddress).digest();
-		const shouldSwap =
-			params.token.swapConfig?.shouldSwapOnDex ??
-			params.token.shouldSwapOnDex ??
-			params.quote.shouldSwapOnDex ??
-			Boolean(params.quote.swapQuote);
-		const cardType = cardProgram.type === "carbon" ? "carbon" : "silver";
-		const currency = params.quote.targetCurrency;
-		let payload;
+		const purchaseCounter = Number(auth.nextCardCounter);
+		if (!Number.isSafeInteger(purchaseCounter) || purchaseCounter <= 0)
+			throw new Error("Invalid card purchase counter");
+		const amount = BigInt(quote.tokenAmountAtomic);
+		const config = await this.cardService.getCardConfigInfo();
+		const usdc = typeof config.usdcMint === "string" ? config.usdcMint : config.usdcMint.toBase58();
+		const sourceMint = quote.payment.tokenAddress;
 
-		if (shouldSwap) {
-			const rawQuote = params.quote.swapQuote?.rawQuote ?? params.quote.swapQuote;
-			if (!rawQuote || typeof rawQuote !== "object" || "error" in rawQuote) {
-				throw new SwapQuoteUnavailableError();
-			}
-			const swapParams = {
-				quoteInfo: rawQuote as Record<string, unknown>,
-				userAddress,
-				nextCardCounter,
-				emailHash,
-				currency,
-				wrapAndUnwrapWsol: params.token.symbol.toLowerCase() === "sol",
+		let payment: Record<string, unknown>;
+		if (sourceMint === usdc) {
+			if (auth.paymentKind === "SWAP" || auth.swapTransactionBase64)
+				throw new Error("Swap authorization does not match the direct USDC quote");
+			if (amount <= message.readBigUInt64LE(64)) throw new Error("Invalid payment amount");
+			const amountBytes = Buffer.alloc(8);
+			amountBytes.writeBigUInt64LE(amount);
+			const dataHash = crypto
+				.createHash("sha256")
+				.update(publicKeyBytes(usdc))
+				.update(amountBytes)
+				.digest();
+			if (!message.subarray(32, 64).equals(dataHash))
+				throw new Error("Fee authorization does not match the quoted USDC amount");
+			payment = {
+				amount: ethers.formatUnits(amount, USDC_DECIMALS),
+				inputMintAddress: usdc,
+				outputMintAddress: usdc,
 			};
-			payload =
-				cardType === "carbon"
-					? await this.cardService.swapAndLoadCarbonCard({
-							...swapParams,
-							reloadCardId: params.reloadCardId || "",
-						})
-					: await this.cardService.swapAndCreateSilverCard(swapParams);
 		} else {
-			const amount = String(
-				params.quote.totalPrice ??
-					params.quote.sourceAmount ??
-					params.quote.inputAmount ??
-					params.amount,
-			);
-			const inputMintAddress = params.token.mintAddress || params.token.address;
-			if (!inputMintAddress)
-				throw new Error("Token mint address is required for a direct Solana card purchase");
-			const directParams = {
-				amount,
-				nextCardCounter,
-				userAddress,
-				inputMintAddress,
-				outputMintAddress: inputMintAddress,
-				emailHash,
-				currency,
+			const swap = auth.quoteResponse;
+			if (!auth.swapTransactionBase64 || !swap) throw new SwapQuoteUnavailableError();
+			if (
+				swap.inputMint !== sourceMint ||
+				swap.outputMint !== usdc ||
+				amount <= 0n ||
+				BigInt(swap.inAmount) !== amount
+			)
+				throw new Error("Swap route does not match the quoted tokens or amount");
+			payment = {
+				quoteInfo: swap,
+				swapTransactionBytes: Buffer.from(auth.swapTransactionBase64, "base64"),
+				wrapAndUnwrapWsol: sourceMint === WSOL_MINT,
 			};
-			payload =
-				cardType === "carbon"
-					? await this.cardService.loadCarbonCard({
-							...directParams,
-							reloadCardId: params.reloadCardId || "",
-						})
-					: await this.cardService.createSilverCard(directParams);
 		}
 
-		const signature = await payload.execute({
+		const profile = await this.options.getProfile();
+		if (typeof profile?.email !== "string" || !/^[^\s@]+@[^\s@]+$/.test(profile.email))
+			throw new Error("Partner profile is missing a valid cardholder email");
+		// The counter is shared by all buyers, so read it as late as possible.
+		if ((await this.cardService.getNextCardIndex()) !== BigInt(purchaseCounter))
+			throw new Error(
+				"Card purchase counter has changed; check whether this intent was already paid before requesting a new authorization",
+			);
+
+		const params = {
+			...payment,
+			userAddress: buyer,
+			nextCardCounter: BigInt(purchaseCounter),
+			emailHash: crypto.createHash("sha256").update(profile.email).digest(),
+			currency: quote.amount.currencyCode,
+			validUntil,
+			signatureData: { message, signature },
+		};
+		const payload =
+			cardType === "reloadable"
+				? await this.cardService.buyCarbonCardV2({ ...params, reloadCardId: quote.cardId ?? "" })
+				: await this.cardService.buySilverCardV2(params);
+		assertFresh();
+		const txSignature = await payload.execute({
 			commitment: "finalized",
 			preflightCommitment: "finalized",
 		});
-		const buyerAddress = userAddress;
-		const receipt = new Receipt(
-			params.quote,
-			new Deposit(
-				this.network === "devnet" ? 0 : 1,
-				params.token.symbol,
-				params.amount,
-				signature,
-				signature,
-				"",
-				buyerAddress,
-				params.recipient.emailAddress,
-				"",
-				"SOLANA",
-				this.network === "devnet" ? "TESTNET" : "MAINNET",
-			),
-		);
-		const orderPayload = new OrderCardRequest(
-			Money.create(
-				params.quote.outputAmount ?? params.quote.targetAmount ?? params.amount,
-				currency,
-			),
-			params.cardProgramId,
-			params.recipient,
-			receipt,
-		);
-		const orderDetail = (await this.apiService.purchaseCard(orderPayload))
-			.data as OrderWithExtraInfo;
-		return { signature, orderDetail };
-	}
-
-	private validateQuote(quote: Quote, currencies: string[]) {
-		if (quote.expiresIn - 20000 < Date.now()) throw new Error("Quote expired");
-		if (
-			!currencies.some((currency) => currency.toUpperCase() === quote.targetCurrency.toUpperCase())
-		) {
-			throw new Error("Invalid Quote: Target currency in quote not available in card program");
-		}
-	}
-
-	async getOrdersByEmail(email: string): Promise<Order[]> {
-		return this.apiService.fetchOrders({ queryParams: "email", queryValue: email });
-	}
-
-	async getOrdersByTxHash(txHash: string): Promise<Order[]> {
-		return this.apiService.fetchOrders({ queryParams: "txHash", queryValue: txHash });
-	}
-
-	async getOrdersByOrderId(orderId: string): Promise<Order[]> {
-		return this.apiService.fetchOrders({ queryParams: "orderId", queryValue: orderId });
+		return { signature: txSignature, purchaseCounter };
 	}
 }

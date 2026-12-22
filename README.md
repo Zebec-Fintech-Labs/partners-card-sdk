@@ -1,267 +1,95 @@
 # Zebec Partners Card SDK
 
-The Zebec Partners Card SDK lets partners quote and purchase Zebec virtual
-cards. It supports Ethereum, BNB Smart Chain, Polygon, and Base through
-`ZebecCardEvmService`. Solana integrations use `ZebecCardSolanaService` with
-the companion `@zebec-network/zebec-card-v2-sdk`.
+Version 2 pays a pending Silver or Carbon order intent using its backend-signed EVM fee authorization. Direct USDC purchases call `buyCardDirectV2`. Purchases that convert another token to USDC call `swapAndBuyV2`. Both calls include the signed fee and expiry.
 
-## Installation
+## Install
 
-Install the Zebec Card SDK via npm:
-
-```bash
-npm i @zebec-network/partners-card-sdk
+```sh
+npm install @zebec-network/partners-card-sdk@^2 ethers@^6
 ```
 
-## Quick Start
+## Purchase and confirm
 
-Create a `ZebecCardEvmService` with an ethers signer, a supported chain ID,
-and the Partner API credentials supplied by Zebec. The credentials remain
-constructor parameters for compatibility with integrations using the built-in
-legacy API client.
+Use your authenticated Partner API client and your assigned API origin. Choose the `create` or `reload` operation for the customer's order.
 
-> **Note**: Testnets (e.g., Sepolia, BSC Testnet) can only be used if `sandbox` mode is enabled.
+1. Get the program and token from `GET /partner/v1/orders/{operation}/programs`. Request the quote from `GET /partner/v1/orders/{operation}/quote`.
+2. Have the funding wallet sign the quote's signing message. Submit the proof to `POST /partner/v1/orders/{operation}` and retain the returned intent ID.
+3. For a fee-authorized EVM payment, pass the pending intent, including its `cardProgram` or `quote.programId`, to the SDK. The signer must be connected to the quoted chain. Partner credentials stay in your API client.
 
-```typescript
-import { ethers } from "ethers";
-import {
-	CountryCode,
-	Recipient,
-	ZebecCardEvmService,
-} from "@zebec-network/partners-card-sdk";
+```ts
+import { ZebecCardEvmService } from "@zebec-network/partners-card-sdk";
 
-const signer: ethers.Signer = ...;
+// Scope this client to the cardholder session that created the intent.
+const cards = new ZebecCardEvmService(signer, {
+	getProfile: () => partnerApi.getProfile(), // GET /partner/v1/profile (profile:read)
+	resolveSwapRoute: request => routingService.getExecutableRoute(request),
+});
+const tx = await cards.purchaseCard({ intent });
 
-const chainId = 56; // BNB Smart Chain
-const apiKey = process.env.API_KEY!;
-const encryptionKey = process.env.ENCRYPTION_KEY!;
+// These are application callbacks. Save the hash before waiting for a receipt.
+await payments.save(intent.intentId, tx.hash);
+const receipt = await tx.wait();
+if (!receipt || receipt.status !== 1) throw new Error("Payment has no successful receipt");
+const order = await partnerApi.confirm(operation, intent.intentId, { txHash: receipt.hash });
+```
 
-const legacyService = new ZebecCardEvmService(signer, chainId, {
-	apiKey,
-	encryptionKey,
+The confirmation endpoint is `POST /partner/v1/orders/{operation}/{intentId}/confirm`. Poll the returned `statusUrl` for fulfillment. If waiting or confirmation fails, reconcile the saved transaction and resume confirmation for the same intent. A successful receipt records the payment. The order status records issuance or reload.
+
+### Swap purchases
+
+Use the same purchase call for direct and swap payments. Both create and reload intents must include the stable program ID string (for example, `carbon-intl`) as `cardProgram` or `quote.programId`. If both are present, they must match. The SDK derives the v2 contract argument from the lowercase, hyphen-separated program ID. A `carbon` segment selects `reloadable`; a `silver` segment selects `non_reloadable`. The segment can appear anywhere in the ID. IDs with both types or neither type are rejected before wallet approval. The SDK hashes the email from the delegated profile using the contract’s SHA-256 encoding. You can reuse the existing authenticated profile response in the getProfile callback. The SDK verifies the signed message layout and automatically selects the contract method. A direct USDC authorization skips the route resolver. A swap authorization invokes it with the intent ID, chain, buyer, card proxy, token addresses, exact input and minimum USDC output in base units.
+
+In the example, `routingService` is your application's trusted route source. Its resolver returns an executable `EvmSwapRoute`. If your service supplies human-readable 1inch parameters, use `fromPartnerSwapParams(rawQuote.swapParams, sourceDecimals, settlementDecimals)` inside the resolver. The SDK validates the returned route before requesting approval. For an integration that already has an executable route, the optional `route` argument reuses it.
+
+Pass `wrapNative: true` for an authorized wrapped-native source if the wallet should wrap the missing token balance. If your route requires additional native currency, supply the agreed amount in wei as `swapValueWei`. It defaults to zero. Persist and confirm the swap transaction using the same steps as a direct purchase.
+
+## Solana purchases
+
+`ZebecCardSolanaService` pays a pending Solana intent with the companion `@zebec-network/zebec-card-v2-sdk` (3.0.3 or later).
+
+```ts
+import { ZebecCardSolanaService } from "@zebec-network/partners-card-sdk";
+import { createAnchorProvider, ZebecCardV2Service } from "@zebec-network/zebec-card-v2-sdk";
+
+const provider = createAnchorProvider(connection, wallet, { commitment: "confirmed" });
+const cards = new ZebecCardSolanaService(ZebecCardV2Service.create(provider, "mainnet-beta"), {
+	getProfile: () => partnerApi.getProfile(),
+});
+const { signature, purchaseCounter } = await cards.purchaseCard({ intent });
+const order = await partnerApi.confirm(operation, intent.intentId, {
+	txHash: signature,
+	purchaseCounter,
 });
 ```
 
-## Authentication
+The intent must include its accepted `quote`. If a recovered intent omits it, merge in the quote you saved. The SDK checks the wallet, network, expiry and purchase counter. For a direct USDC payment it also checks that the signed amount matches the quote. For a swap it passes on the Jupiter transaction supplied in the authorization, because the signature covers those exact bytes.
 
-The SDK does not perform end-user login, OTP verification, OAuth, or an
-access-token exchange. Its built-in legacy API client uses `apiKey` to
-identify the partner and `encryptionKey` to sign requests and encrypt order
-data. Do not commit either credential or expose them in browser-delivered
-source code.
+`purchaseCard` resolves after the transaction is finalized. If it rejects after the wallet has signed, the payment may still have landed. Save the signature inside your wallet's `signTransaction` callback, before returning the signed transaction, and check it on-chain before paying again. The purchase counter is shared by all buyers, so another purchase can make an authorization stale. The SDK rejects a stale counter before asking the wallet to sign.
 
-Partner API environments:
+## EVM deployments
 
-- Production: `https://api.superapp.zebec.io`
-- Sandbox: `https://dev-super.api.zebec.io`
+The configured proxy implementation dispatchers were checked on December 9, 2026. The two selectors are `0xdecbb73d` (direct) and `0x59dbfe41` (swap). All five supported proxies reported EIP-712 domain `ZebecCard`, version `2`, the expected chain and verifying contract, and a configured signing admin.
 
-If your application uses the current Partner v1 top-up API, keep its OTP,
-delegated token, quote, preflight, and receipt-submission calls in your API
-client. Pass a `purchaseApiAdapter` to connect those calls to the SDK's
-on-chain purchase workflow without adding authentication state to the SDK:
+| Chain | Chain ID | Block checked | Direct and swap |
+|---|---:|---:|---|
+| Ethereum | 1 | 26592671 | Both |
+| Base | 8453 | 68147213 | Both |
+| BNB Smart Chain | 56 | 138339745 | Both |
+| Polygon | 137 | 98742875 | Both |
+| Sepolia | 11155111 | 12302228 | Both |
+| BSC Testnet | 97 | 147470917 | Awaiting proxy upgrade |
+| Polygon Amoy | 80002 | 54996992 | Neither |
 
-```typescript
-const service = new ZebecCardEvmService(
-	signer,
-	56,
-	{ apiKey, encryptionKey },
-	{
-		purchaseApiAdapter: {
-			ping: () => partnerApi.healthCheck(),
-			fetchZebecCardPrograms: (countryCode) => partnerApi.getCardPrograms(countryCode),
-			purchaseCard: (orderRequest) => partnerApi.submitConfirmedPurchase(orderRequest),
-		},
-	},
-);
-```
+### BSC Testnet
 
-The adapter methods above belong to your Partner API client; their HTTP
-authentication is deliberately outside this package. Use this adapter for the
-current Partner v1 API. Existing integrations can omit `purchaseApiAdapter`
-only when their deployment still supports the SDK's legacy API routes and
-authentication format. The current Super App hosts do not expose those legacy
-`/orders/*` routes.
+Chain 97 uses the signing backend’s registry address `0x53E1Ffb703298744670a7Fd341F90AC7949D7516`. Its implementation at the checked block was `0xbf2f8e15d3c9ce823364f68bb55264ef688e56ca`. The former partner SDK address `0x9061E6eB59890D33C94B9f517c3dba30621fAB2f` also lacked both v2 selectors at block 147470680. On chain 97 the SDK reads the current implementation before wallet writes. Purchases become available when the backend-aligned proxy exposes the expiring v2 methods and the signing backend supplies a valid intent authorization.
 
-## Fetch Quote
+## Live sandbox tests
 
-`fetchQuote` and `fetchQuoteForToken` use the SDK's legacy built-in API client.
-Call them shortly before purchasing only when your deployment supports those
-legacy routes. The SDK validates the returned quote amount, currency, and
-expiry before submitting a transaction.
+`npm run test:e2e:evm` and `npm run test:e2e:solana` spend testnet funds to issue a first card, or to reload `PARTNER_CARD_ID` if the customer already has cards. Both read the partner credentials and `SOURCE_AMOUNT` from `.env`. The Solana test also needs `SOLANA_PRIVATE_KEY` (base58 or a JSON byte array) for a wallet holding devnet SOL and the card program's devnet USDC. `SOLANA_RPC_URL` is optional and must be a devnet URL. An interrupted run resumes its saved order when you rerun it.
 
-```typescript
-const amount = "25";
-const quote = await legacyService.fetchQuote(amount);
-```
+## Migration from 1.x
 
-For a non-USDC token, use `fetchQuoteForToken`. `EXACT_IN` means `amount` is
-the quantity of the input token. The API returns executable swap data when DEX
-routing is required.
+Replace the EVM API-key constructor and `purchaseCardWithUsdc` with the signer and cardholder-scoped options shown above, then call `purchaseCard` with the current Partner API intent. The SDK reads the network from the wallet and verifies the fee signature against the proxy's current admin and buyer nonce before approval. It returns the submitted ethers transaction so the application can retain the hash immediately. Move legacy quote, order lookup, and submission calls into your authenticated Partner API client.
 
-```typescript
-const veloAmount = "<input-token-amount>";
-const veloQuote = await legacyService.fetchQuoteForToken({
-	token: "VELO",
-	amount: veloAmount,
-	type: "EXACT_IN",
-	targetCurrency: "USD",
-});
-```
-
-Token-aware quotes include chain and payment metadata. When a swap is needed,
-`swapQuote.rawQuote` contains the executable route consumed by `purchaseCard`.
-For the current Partner v1 API, obtain the quote through your external Partner
-API client and pass it unchanged to `purchaseCard`; do not call the legacy
-quote methods shown above.
-
-## Purchase Card
-
-The `purchaseCard` method initiates a virtual card purchase. It performs three main operations:
-
-1. Approves token spending to the ZebecCard smart contract. (ERC20 tokens only)
-2. Initiates the direct purchase or swap-and-buy transaction on-chain.
-3. Posts the confirmed transaction and quote metadata to the Zebec backend.
-
-The method returns an object containing `receipt` and `orderDetail`.
-
-For EVM compatible networks:
-
-```typescript
-const participantId = "customer123";
-const firstName = "Sample";
-const lastName = "Customer";
-const emailAddress = "customer@example.com";
-const mobilePhone = "+15555550100";
-const language = "en-US";
-const city = "San Francisco";
-const state = "CA";
-const postalCode = "94105";
-const countryCode: CountryCode = "USA";
-const address1 = "123 Market Street";
-
-const recipient = Recipient.create(
-	participantId,
-	firstName,
-	lastName,
-	emailAddress,
-	mobilePhone,
-	language,
-	city,
-	state,
-	postalCode,
-	countryCode,
-	address1,
-);
-
-const programWithDetails = await service.fetchZebecCardProgram(countryCode);
-if (!programWithDetails.availablePrograms.length) {
-	throw new Error("No card program is available for this recipient");
-}
-
-const cardProgramId = programWithDetails.availablePrograms[0].id;
-
-// Current Partner v1 quote and preflight are performed by your API client.
-const amount = "25";
-const sourceChain = "BINANCE";
-const sourceTokenMint = "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d";
-const quote = await partnerApi.getTopupQuote({
-	amount,
-	currencyCode: "USD",
-	sourceChain,
-	sourceTokenMint,
-});
-await partnerApi.preflightTopup({ quoteId: quote.id, cardProgramId });
-const { orderDetail, receipt } = await service.purchaseCard({
-	amount,
-	cardProgramId,
-	recipient,
-	quote,
-	token: { symbol: "USDC" },
-});
-
-console.log("receipt:", receipt.hash);
-console.log("order details:", orderDetail);
-```
-
-`purchaseCard()` selects the appropriate direct or DEX swap execution path
-from the quote/token metadata. Non-USDC tokens require an EVM contract address
-and executable swap data from the API:
-
-```typescript
-const { orderDetail, receipt } = await service.purchaseCard({
-	amount: veloAmount,
-	cardProgramId,
-	recipient,
-	quote: veloQuote,
-	token: {
-		symbol: "VELO",
-		address: "0xf486ad071f3bee968384d2e39e2d8af0fcf6fd46",
-	},
-});
-```
-
-The swap path approves the source token and calls the existing Card contract's
-`swapAndBuy` function. Unsafe receivers, mismatched tokens/chains, missing
-routes, and card loads outside the contract limits are rejected before token
-approval. The existing `purchaseCardWithUsdc()` API and return shape are unchanged.
-
-For Solana, construct `ZebecCardSolanaService` with a configured
-`ZebecCardV2Service`, then use the same `fetchQuote()` and `purchaseCard()`
-workflow.
-
-## Configuration Parameters
-
-### ZebecCardEvmService
-
-To create an instance of `ZebecCardEvmService`, you need:
-
-- **signer**: An instance of `ethers.Signer`.
-- **chainId**: The ID of the blockchain (see list of supported chains below).
-- **apiConfig**: Object containing `apiKey` and `encryptionKey`.
-- **sdkOption (optional)**: SDK settings. Set `sandbox: true` for testnets.
-- **purchaseApiAdapter**: Required for the current Partner v1 API; optional only for legacy-compatible API deployments.
-
-### EVM Supported Chains
-
-```typescript
-/**
- * Supported Chain Ids by SDK
- */
-export enum SupportedEvmChain {
-	Mainnet = 1,
-	Sepolia = 11155111,
-	Base = 8453,
-	Bsc = 56,
-	BscTestnet = 97,
-	Polygon = 137,
-	PolygonAmoy = 80002,
-}
-```
-
-## Recipient Fields
-
-To create a valid `Recipient` instance, provide the following details:
-
-- **participantId** (alphanumeric string): Unique identifier for the buyer end user. 1-20 chars.
-- **firstName** (string): Participant's first name.
-- **lastName** (string): Participant's last name.
-- **emailAddress** (string): Contact email. 1-80 chars
-- **address1** (string): Street address. (max 50 chars)
-- **address2** (string) (optional): Street address. (max 50 chars)
-- **city**, **state**, **postalCode** (string): Location details.
-- **countryCode** (CountryCode enum): ISO 3166-1 alpha-3 country code.
-- **mobilePhone** (string): Mobile number with country code.
-- **language** (string): Language code (e.g., `"en-US"`).
-
-## Environment Variables
-
-- **API_KEY**: Your Zebec API Key.
-- **ENCRYPTION_KEY**: Your Zebec encryption key for secure data handling.
-
----
-
-## Partner API Reference
-
-Use the sandbox Swagger UI at
-<https://dev-super.api.zebec.io/api/partner> for Partner v1 authentication,
-program, quote, preflight, submission, and status schemas.
+On Solana, replace `new ZebecCardSolanaService(cardService, partnerApiAdapter, options)` with `new ZebecCardSolanaService(cardService, { getProfile })`. `purchaseCard` now takes `{ intent }` and pays the backend-signed authorization. It no longer submits the order: confirm the intent through your Partner API client. The `SolanaPartnerApi` adapter and the quote, program and order lookup methods are removed. The companion SDK must be version 3.0.3 or later.

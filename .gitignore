@@ -128,3 +128,8 @@ dist
 .yarn/build-state.yml
 .yarn/install-state.gz
 .pnp.*
+
+.DS_Store
+# Local Partner API order progress written by the integration tests
+test/.partner-orders.local.json
+test/partner-sandbox-quickstart.mjs
