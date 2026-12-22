@@ -84,11 +84,23 @@ function contractTypeForProgram(programId: string) {
 	return carbon ? "reloadable" : "non_reloadable";
 }
 
+function programIdFor({ cardProgram, quote }: EvmCardPurchase["intent"]) {
+	const programId = cardProgram ?? quote?.programId;
+	if (programId === undefined || programId === null)
+		throw new Error("Partner intent is missing its card program ID");
+	if (quote?.programId != null && quote.programId !== programId)
+		throw new Error("Partner intent and its quote target different card programs");
+	return programId;
+}
+
 export interface EvmCardPurchase {
 	intent: {
 		intentId: string;
 		status: string;
-		cardProgram: string;
+		/** Program ID, when the response includes it at the top level. */
+		cardProgram?: string;
+		/** Accepted quote; its program ID is used when `cardProgram` is absent. */
+		quote?: { programId?: string };
 		feeAuthorization?: EvmFeeAuthorization;
 	};
 	/** Optional precomputed route. Otherwise the configured resolver supplies the swap route. */
@@ -162,7 +174,7 @@ export class ZebecCardEvmService {
 			auth.intentId !== intent.intentId
 		)
 			throw new Error("Expected a pending intent with its EVM fee authorization");
-		const contractCardType = contractTypeForProgram(intent.cardProgram);
+		const contractCardType = contractTypeForProgram(programIdFor(intent));
 		if (!this.signer.provider) throw new Error("A connected wallet is required");
 		const network = await this.signer.provider.getNetwork();
 		const chainId = parseSupportedChain(Number(network.chainId));
