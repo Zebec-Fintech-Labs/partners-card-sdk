@@ -3,7 +3,6 @@ const { createHash, createHmac, randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { createInterface } = require("node:readline/promises");
-const { setTimeout: delay } = require("node:timers/promises");
 require("dotenv").config({ quiet: true });
 
 function env(...names) {
@@ -206,40 +205,7 @@ const transactionStatusOf = (status) =>
 	status?.transactionStatus || status?.order?.transactionStatus || status?.data?.transactionStatus;
 
 /**
- * The API allows one Carbon creation per customer and program at a time, on any chain. Stop before
- * quoting if a run on another chain already paid for one that is not finished.
- */
-async function assertNoOtherOrder({ api, token, config, operation, programId, key }) {
-	if (operation !== "create" || !programId.split("-").includes("carbon")) return;
-	for (const [otherKey, other] of Object.entries(readAttempts())) {
-		const [baseUrl, chainId, , otherOperation, otherProgram] = otherKey.split("|");
-		if (
-			otherKey === key ||
-			baseUrl !== config.baseUrl ||
-			otherOperation !== operation ||
-			otherProgram !== programId ||
-			!other.statusUrl
-		)
-			continue;
-		let status;
-		try {
-			status = transactionStatusOf(await api.request(other.statusUrl, { token }));
-		} catch (error) {
-			// The saved order belongs to another sandbox customer.
-			if ([403, 404].includes(error.status)) continue;
-			throw error;
-		}
-		if (status === "SUCCESS") continue;
-		assert.fail(
-			`Order ${other.orderId} on chain ${chainId} already paid for a ${programId} card and is ${status}. ` +
-				"Finish it by rerunning that chain's test (it will not pay again), or have Zebec resolve it. " +
-				"To test this chain meanwhile, use another PARTNER_USER_EMAIL.",
-		);
-	}
-}
-
-/**
- * Quote → sign → reserve → pay → confirm → poll for /partner/v1/orders/{create|reload}, resuming a
+ * Quote → sign → reserve → pay → confirm for /partner/v1/orders/{create|reload}, resuming a
  * saved attempt for the same customer wallet, program and card when one exists.
  *
  * `chain` supplies the wallet: `id`, `address`, `isUsdc(mint)`, `signMessage(message)`, an optional
@@ -251,7 +217,14 @@ async function runOrder({ api, token, chain, config, operation, programId, cardI
 	const key = [config.baseUrl, chain.id, chain.address, operation, programId, cardId || "new"].join(
 		"|",
 	);
-	let attempt = readAttempts()[key] || (config.intentId ? { intentId: config.intentId } : {});
+	let attempt = readAttempts()[key];
+	// Older versions of this test kept confirmed orders while waiting for fulfillment.
+	if (attempt?.statusUrl) {
+		console.log(`Forgetting already confirmed order ${attempt.orderId}`);
+		writeAttempt(key, null);
+		attempt = undefined;
+	}
+	attempt ||= config.intentId ? { intentId: config.intentId } : {};
 	const save = (patch) => {
 		attempt = { ...attempt, ...patch, updatedAt: new Date().toISOString() };
 		writeAttempt(key, attempt);
@@ -271,8 +244,6 @@ async function runOrder({ api, token, chain, config, operation, programId, cardI
 			intent = undefined;
 		}
 	}
-
-	if (!intent) await assertNoOtherOrder({ api, token, config, operation, programId, key });
 
 	if (!intent && attempt.quoteId && attempt.signature) {
 		// The reservation response was lost: the same quote and signature recover the same intent.
@@ -321,7 +292,8 @@ async function runOrder({ api, token, chain, config, operation, programId, cardI
 				if (error.status === 409)
 					error.message +=
 						`. Another ${operation} intent or order, possibly on another chain, is still open for this customer. ` +
-						"If it is an unpaid intent, set PARTNER_INTENT_ID (SOLANA_PARTNER_INTENT_ID on Solana) to that intent ID to resume it, or wait for the intent to expire and rerun.";
+						"If it is an unpaid intent, set PARTNER_INTENT_ID (SOLANA_PARTNER_INTENT_ID on Solana) to resume it, or wait for it to expire. " +
+						"If it is a paid order, testnet does not fulfill it, so use another PARTNER_USER_EMAIL";
 				throw error;
 			}
 			console.log(`Resuming already pending ${operation} intent ${existingId}`);
@@ -338,70 +310,42 @@ async function runOrder({ api, token, chain, config, operation, programId, cardI
 	if (intent.cardProgram)
 		assert.equal(intent.cardProgram, programId, "Intent targets a different program");
 
-	let { orderId, statusUrl } = attempt;
-	orderId ||= intent.orderId;
-	statusUrl ||= intent.statusUrl;
-	if (!statusUrl) {
-		if (!attempt.txHash && intent.txHash) save({ txHash: intent.txHash });
-		if (!attempt.txHash && orderId)
-			throw new Error(
-				`Intent ${intent.intentId} already has order ${orderId} but no transaction hash to recover its status URL`,
-			);
-		if (!attempt.txHash) {
-			assert.equal(intent.status, "PENDING", `Intent ${intent.intentId} is not payable`);
-			console.log("Intent:", intent);
-			try {
-				await chain.pay(intent, save);
-			} catch (error) {
-				error.message += ` (intent ${intent.intentId}; if it can no longer be paid, wait for it to expire and rerun)`;
-				throw error;
-			}
-			console.log(
-				`Submitted intent ${intent.intentId} with purchase transaction ${attempt.txHash}`,
-			);
+	if (!attempt.txHash && intent.txHash) save({ txHash: intent.txHash });
+	if (!attempt.txHash) {
+		assert.equal(intent.status, "PENDING", `Intent ${intent.intentId} is not payable`);
+		console.log("Intent:", intent);
+		try {
+			await chain.pay(intent, save);
+		} catch (error) {
+			error.message += ` (intent ${intent.intentId}; if it can no longer be paid, wait for it to expire and rerun)`;
+			throw error;
 		}
-		const confirmationBody = await chain.waitForPayment(attempt);
-		if (!confirmationBody) {
-			const { txHash } = attempt;
-			save({ txHash: undefined });
-			assert.fail(`The card purchase transaction ${txHash} failed`);
-		}
-
-		// Confirmation is idempotent for the same intent and transaction.
-		const confirmation = await api.request(
-			`${root}/${encodeURIComponent(intent.intentId)}/confirm`,
-			{
-				method: "POST",
-				token,
-				body: JSON.stringify(confirmationBody),
-			},
-		);
-		assert.ok(confirmation?.orderId, "Confirmation did not return an orderId");
-		assert.ok(confirmation?.statusUrl, "Confirmation did not return a statusUrl");
-		({ orderId, statusUrl } = confirmation);
-		save({ orderId, statusUrl });
+		console.log(`Submitted intent ${intent.intentId} with purchase transaction ${attempt.txHash}`);
 	}
-	console.log(`Confirmed order ${orderId}; waiting for fulfillment`);
+	const confirmationBody = await chain.waitForPayment(attempt);
+	if (!confirmationBody) {
+		const { txHash } = attempt;
+		save({ txHash: undefined });
+		assert.fail(`The card purchase transaction ${txHash} failed`);
+	}
 
-	// FAILED/CANCELED keeps the saved attempt so a rerun never pays again before reconciliation.
-	const status = await waitForOrder({ api, token, statusUrl, orderId, label });
+	// Confirmation is idempotent for the same intent and transaction.
+	const { orderId, statusUrl } = await api.request(
+		`${root}/${encodeURIComponent(intent.intentId)}/confirm`,
+		{ method: "POST", token, body: JSON.stringify(confirmationBody) },
+	);
+	assert.ok(orderId, "Confirmation did not return an orderId");
+	assert.ok(statusUrl, "Confirmation did not return a statusUrl");
 	writeAttempt(key, null);
-	return status;
-}
 
-/** Poll the order statusUrl until it reaches SUCCESS; returns the final status payload. */
-async function waitForOrder({ api, token, statusUrl, orderId, label }) {
-	const deadline = Date.now() + 8 * 60 * 1000;
-	let transactionStatus;
-	while (Date.now() < deadline) {
-		const status = await api.request(statusUrl, { token });
-		transactionStatus = transactionStatusOf(status);
-		if (transactionStatus === "SUCCESS") return status;
-		assert.notEqual(transactionStatus, "FAILED", `The sandbox ${label} failed`);
-		assert.notEqual(transactionStatus, "CANCELED", `The sandbox ${label} was canceled`);
-		await delay(5000);
-	}
-	assert.fail(`Timed out waiting for order ${orderId}; last status: ${transactionStatus}`);
+	// Testnet orders are not fulfilled, so check that the order is accepted without waiting for it.
+	const transactionStatus = transactionStatusOf(await api.request(statusUrl, { token }));
+	assert.ok(transactionStatus, `Order ${orderId} has no transactionStatus`);
+	assert.ok(
+		!["FAILED", "CANCELED"].includes(transactionStatus),
+		`The sandbox ${label} order ${orderId} is ${transactionStatus}`,
+	);
+	console.log(`Confirmed ${label} order ${orderId} with status ${transactionStatus}`);
 }
 
 /** First-card flow: /partner/v1/orders/create (docs.zebec.io partner-api/issuance). */
@@ -444,7 +388,7 @@ async function issueCard({ api, token, chain, config }) {
 		sourceAmount: config.sourceAmount,
 		buyerAddress: chain.address,
 	});
-	const status = await runOrder({
+	await runOrder({
 		api,
 		token,
 		chain,
@@ -454,19 +398,6 @@ async function issueCard({ api, token, chain, config }) {
 		query,
 		label: "card issuance",
 	});
-
-	const cardId = status?.cardId || status?.order?.cardId || status?.data?.cardId;
-	const card = cardId
-		? await api.request(`/partner/v1/cards/${encodeURIComponent(cardId)}`, { token })
-		: (await api.request("/partner/v1/cards", { token }))?.cards?.find(
-				(candidate) => candidate.programId === program.programId,
-			);
-	const issued = card?.card || card?.data || card;
-	assert.ok(issued?.id, "The issued card is not visible to the customer");
-	assert.equal(issued.programId, program.programId, "Issued card has a different program");
-	console.log(
-		`Issued card ${issued.id} (${issued.programId}, ${issued.currency}); the customer activates it from the email sent to their verified address`,
-	);
 }
 
 /** Reload flow: /partner/v1/orders/reload for an existing reloadable card. */

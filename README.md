@@ -86,7 +86,7 @@ Chain 97 uses the signing backend’s registry address `0x53E1Ffb703298744670a7F
 
 ## Live sandbox tests
 
-`npm run test:e2e:evm` and `npm run test:e2e:solana` spend testnet funds to issue a first card, or to reload `PARTNER_CARD_ID` if the customer already has cards. Both read the partner credentials and `SOURCE_AMOUNT` from `.env`. The Solana test also needs `SOLANA_PRIVATE_KEY` (base58 or a JSON byte array) for a wallet holding devnet SOL and the card program's devnet USDC. `SOLANA_RPC_URL` is optional and must be a devnet URL. An interrupted run resumes its saved order when you rerun it.
+`npm run test:e2e:evm` and `npm run test:e2e:solana` spend testnet funds to issue a first card, or to reload `PARTNER_CARD_ID` if the customer already has cards. Both read the partner credentials and `SOURCE_AMOUNT` from `.env`. The Solana test also needs `SOLANA_PRIVATE_KEY` (base58 or a JSON byte array) for a wallet holding devnet SOL and the card program's devnet USDC. `SOLANA_RPC_URL` is optional and must be a devnet URL. The tests pass once the Partner API confirms the payment and accepts the order. They do not wait for fulfillment, which does not happen on testnet. If a run is interrupted before confirmation, rerunning it resumes the saved intent. A confirmed Carbon issuance stays open for that customer, so use another `PARTNER_USER_EMAIL` to issue again.
 
 ## Migration from 1.x
 
