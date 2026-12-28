@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { PartnerSession } = require("@zebec-network/partners-card-sdk/server");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -38,7 +39,7 @@ function scenario(intentId, { chainId = 1, interrupt = false, txHash = `tx-${int
 				assert.deepEqual(JSON.parse(body), { txHash });
 				return { orderId: "order", statusUrl: "/order" };
 			}
-			if (url === "/order") return { transactionStatus: "PENDING" };
+			if (url === "/partner/v1/order-status/order") return { transactionStatus: "PENDING" };
 			throw Object.assign(new Error("Intent not found"), { status: 404 });
 		},
 	};
@@ -58,7 +59,13 @@ function scenario(intentId, { chainId = 1, interrupt = false, txHash = `tx-${int
 			return { txHash: attempt.txHash };
 		},
 	};
-	return { api, chain, config, requests, payments: () => payments };
+	const client = new PartnerSession({
+		origin: baseUrl,
+		accessToken: "test",
+		fetch: async (url, options) =>
+			Response.json(await api.request(url.slice(baseUrl.length), options)),
+	});
+	return { session: client, chain, config, requests, payments: () => payments };
 }
 
 describe("Partner integration order checkpoints", () => {

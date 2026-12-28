@@ -1,9 +1,26 @@
 {
 	"name": "@zebec-network/partners-card-sdk",
 	"version": "2.0.0",
-	"description": "Partner wallet SDK for signed Zebec card purchases",
+	"description": "Partner API client and wallet SDK for Zebec card issuance and reloads",
 	"main": "dist/index.js",
 	"types": "dist/index.d.ts",
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"default": "./dist/index.js"
+		},
+		"./server": {
+			"types": "./dist/partner-api.d.ts",
+			"default": "./dist/partner-api.js"
+		},
+		"./package.json": "./package.json",
+		"./dist/*.js": "./dist/*.js",
+		"./dist/*.json": "./dist/*.json",
+		"./dist/*": "./dist/*.js"
+	},
+	"typesVersions": {
+		"*": { "server": ["dist/partner-api.d.ts"] }
+	},
 	"author": "Ashish Sapkota",
 	"license": "MIT",
 	"files": [

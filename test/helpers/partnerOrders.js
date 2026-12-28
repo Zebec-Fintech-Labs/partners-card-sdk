@@ -1,8 +1,9 @@
 const assert = require("node:assert/strict");
-const { createHash, createHmac, randomUUID } = require("node:crypto");
+const { createHash, randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { createInterface } = require("node:readline/promises");
+const { PartnerApi } = require("@zebec-network/partners-card-sdk/server");
 require("dotenv").config({ quiet: true });
 
 function env(...names) {
@@ -44,89 +45,33 @@ function loadPartnerConfig() {
 	};
 }
 
-class PartnerApi {
-	constructor(config) {
-		this.config = config;
-	}
-
-	async request(path, { method = "GET", token, body, headers = {} } = {}) {
-		const url = new URL(path, `${this.config.baseUrl}/`);
-		assert.equal(url.origin, this.config.baseUrl, "Refusing to send credentials to another origin");
-		const response = await fetch(url, {
-			method,
-			headers: {
-				...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-				...(token ? { Authorization: `Bearer ${token}` } : {}),
-				...headers,
-			},
-			body,
-		});
-		const text = await response.text();
-		let payload;
-		if (text) {
-			try {
-				payload = JSON.parse(text);
-			} catch {
-				payload = undefined;
-			}
-		}
-		if (!response.ok) {
-			const correlationId = response.headers.get("X-Correlation-Id") || "unavailable";
-			const message = Array.isArray(payload?.message)
-				? payload.message.join("; ")
-				: payload?.message;
-			const error = new Error(
-				`${method} ${url.pathname} returned HTTP ${response.status} (reference ${correlationId})${message ? `: ${message}` : ""}`,
+async function signIn(config) {
+	const api = new PartnerApi({
+		origin: config.baseUrl,
+		keyId: config.keyId,
+		secret: config.secret,
+	});
+	if (config.accessToken)
+		return { session: api.withSession(config.accessToken), token: config.accessToken };
+	const email = requiredEnv("PARTNER_USER_EMAIL");
+	let code = config.otpCode;
+	if (!code) {
+		const delivery = await api.sendOtp({ email });
+		if (!process.stdin.isTTY) {
+			throw new Error(
+				"A sandbox OTP was sent. Set PARTNER_OTP_CODE in .env and rerun this test, or provide PARTNER_ACCESS_TOKEN.",
 			);
-			error.status = response.status;
-			error.payload = payload;
-			throw error;
 		}
-		return payload;
-	}
-
-	signedPost(path, payload) {
-		const body = JSON.stringify(payload);
-		const timestamp = String(Date.now());
-		const bodyHash = createHash("sha256").update(body, "utf8").digest("hex");
-		const message = [timestamp, "POST", path, bodyHash].join("\n");
-		const signature = createHmac("sha256", this.config.secret)
-			.update(message, "utf8")
-			.digest("hex");
-		return this.request(path, {
-			method: "POST",
-			body,
-			headers: {
-				"X-Partner-Key": this.config.keyId,
-				"X-Timestamp": timestamp,
-				"X-Nonce": randomUUID(),
-				"X-Signature": signature,
-			},
-		});
-	}
-
-	async signIn() {
-		if (this.config.accessToken) return this.config.accessToken;
-		const email = requiredEnv("PARTNER_USER_EMAIL");
-		let code = this.config.otpCode;
-		if (!code) {
-			const delivery = await this.signedPost("/partner/v1/auth/otp/send", { email });
-			if (!process.stdin.isTTY) {
-				throw new Error(
-					"A sandbox OTP was sent. Set PARTNER_OTP_CODE in .env and rerun this test, or provide PARTNER_ACCESS_TOKEN.",
-				);
-			}
-			const terminal = createInterface({ input: process.stdin, output: process.stdout });
-			try {
-				code = (await terminal.question(`Code sent to ${delivery.maskedEmail}: `)).trim();
-			} finally {
-				terminal.close();
-			}
+		const terminal = createInterface({ input: process.stdin, output: process.stdout });
+		try {
+			code = (await terminal.question(`Code sent to ${delivery.maskedEmail}: `)).trim();
+		} finally {
+			terminal.close();
 		}
-		const session = await this.signedPost("/partner/v1/auth/otp/verify", { email, code });
-		assert.ok(session?.accessToken, "OTP verification did not return an access token");
-		return session.accessToken;
 	}
+	const { accessToken } = await api.verifyOtp({ email, code });
+	assert.ok(accessToken, "OTP verification did not return an access token");
+	return { session: api.withSession(accessToken), token: accessToken };
 }
 
 const directUsdcToken = (program, chain) =>
@@ -146,8 +91,8 @@ async function promptForFields(fields) {
 }
 
 /** Issuance requires a complete cardholder profile (docs: Partner API issuance, step 2). */
-async function ensureCompleteProfile(api, token) {
-	let profile = await api.request("/partner/v1/profile", { token });
+async function ensureCompleteProfile(session) {
+	let profile = await session.getProfile();
 	if (profile?.isComplete) return profile;
 	if (profile?.isLocked)
 		throw new Error("Profile is incomplete but locked by the issuer; partner edits are rejected");
@@ -157,11 +102,7 @@ async function ensureCompleteProfile(api, token) {
 			`Profile is incomplete (missing: ${missing.join(", ")}). Complete it with PATCH /partner/v1/profile or rerun this test in a terminal.`,
 		);
 	}
-	profile = await api.request("/partner/v1/profile", {
-		method: "PATCH",
-		token,
-		body: JSON.stringify(await promptForFields(missing)),
-	});
+	profile = await session.updateProfile(await promptForFields(missing));
 	assert.ok(
 		profile?.isComplete,
 		`Profile is still missing: ${(profile?.missingFields || []).join(", ")}`,
@@ -234,15 +175,23 @@ const transactionStatusOf = (status) =>
  * `assertFunded()`, `pay(intent, save)` which must save `txHash`, and `waitForPayment(attempt)` which
  * resolves to the confirmation body, or to undefined if the transaction failed.
  */
-async function runOrder({ api, token, chain, config, operation, programId, cardId, query, label }) {
-	const root = `/partner/v1/orders/${operation}`;
+async function runOrder({
+	session,
+	token,
+	chain,
+	config,
+	operation,
+	programId,
+	cardId,
+	query,
+	label,
+}) {
 	const orderKey = [config.baseUrl, chain.id, chain.address, operation, programId, cardId || "new"];
 	const key = createHash("sha256")
 		.update(JSON.stringify([...checkpointIdentity(token), ...orderKey]))
 		.digest("hex");
 	const file = path.join(ATTEMPTS_DIR, `${key}.json`);
-	const readIntent = async (intentId) =>
-		unwrapIntent(await api.request(`${root}/${encodeURIComponent(intentId)}`, { token }));
+	const readIntent = async (intentId) => unwrapIntent(await session.getIntent(operation, intentId));
 
 	let attempt = readCheckpoint(file);
 	let intent;
@@ -291,10 +240,9 @@ async function runOrder({ api, token, chain, config, operation, programId, cardI
 		// The reservation response was lost: the same quote and signature recover the same intent.
 		try {
 			intent = unwrapIntent(
-				await api.request(root, {
-					method: "POST",
-					token,
-					body: JSON.stringify({ quoteId: attempt.quoteId, signature: attempt.signature }),
+				await session.reserveOrder(operation, {
+					quoteId: attempt.quoteId,
+					signature: attempt.signature,
 				}),
 			);
 			save({ intentId: intent.intentId, quoteId: undefined, signature: undefined });
@@ -311,7 +259,7 @@ async function runOrder({ api, token, chain, config, operation, programId, cardI
 
 	if (!intent) {
 		await chain.assertFunded?.();
-		const quote = await api.request(`${root}/quote?${query}`, { token });
+		const quote = await session.quoteOrder(operation, query);
 		assert.equal(quote?.programId, programId, "Quote targets a different program");
 		if (cardId) assert.equal(quote?.cardId, cardId, "Quote targets a different card");
 		assert.equal(quote?.payment?.method, "fee-authorization");
@@ -321,12 +269,10 @@ async function runOrder({ api, token, chain, config, operation, programId, cardI
 		const signature = await chain.signMessage(quote.signingMessage);
 		save({ quoteId: quote.quoteId, signature, quote });
 		try {
-			const reservation = await api.request(root, {
-				method: "POST",
-				token,
-				body: JSON.stringify({ quoteId: quote.quoteId, signature }),
+			const reservation = await session.reserveOrder(operation, {
+				quoteId: quote.quoteId,
+				signature,
 			});
-			console.log("Reservation:", reservation);
 			intent = unwrapIntent(reservation);
 		} catch (error) {
 			const existingId = error.status === 409 && intentIdFrom(error.payload);
@@ -355,7 +301,6 @@ async function runOrder({ api, token, chain, config, operation, programId, cardI
 	if (!attempt.txHash && intent.txHash) save({ txHash: intent.txHash });
 	if (!attempt.txHash) {
 		assert.equal(intent.status, "PENDING", `Intent ${intent.intentId} is not payable`);
-		console.log("Intent:", intent);
 		try {
 			await chain.pay(intent, save);
 		} catch (error) {
@@ -372,9 +317,10 @@ async function runOrder({ api, token, chain, config, operation, programId, cardI
 	}
 
 	// Confirmation is idempotent for the same intent and transaction.
-	const { orderId, statusUrl } = await api.request(
-		`${root}/${encodeURIComponent(intent.intentId)}/confirm`,
-		{ method: "POST", token, body: JSON.stringify(confirmationBody) },
+	const { orderId, statusUrl } = await session.confirmOrder(
+		operation,
+		intent.intentId,
+		confirmationBody,
 	);
 	assert.ok(orderId, "Confirmation did not return an orderId");
 	assert.ok(statusUrl, "Confirmation did not return a statusUrl");
@@ -382,7 +328,7 @@ async function runOrder({ api, token, chain, config, operation, programId, cardI
 	writeCheckpoint(file, {});
 
 	// Testnet orders are not fulfilled, so check that the order is accepted without waiting for it.
-	const transactionStatus = transactionStatusOf(await api.request(statusUrl, { token }));
+	const transactionStatus = transactionStatusOf(await session.getOrderStatus(orderId));
 	assert.ok(transactionStatus, `Order ${orderId} has no transactionStatus`);
 	assert.ok(
 		!["FAILED", "CANCELED"].includes(transactionStatus),
@@ -392,13 +338,10 @@ async function runOrder({ api, token, chain, config, operation, programId, cardI
 }
 
 /** First-card flow: /partner/v1/orders/create (docs.zebec.io partner-api/issuance). */
-async function issueCard({ api, token, chain, config }) {
-	await ensureCompleteProfile(api, token);
+async function issueCard({ session, token, chain, config }) {
+	await ensureCompleteProfile(session);
 
-	const discovery = await api.request(
-		`/partner/v1/orders/create/programs?sourceChain=${encodeURIComponent(config.sourceChain)}`,
-		{ token },
-	);
+	const discovery = await session.listPrograms("create", config.sourceChain);
 	const programs = discovery?.programs || [];
 	console.log(`Issuable programs on ${config.sourceChain}:`);
 	programs.forEach((candidate) => {
@@ -424,15 +367,15 @@ async function issueCard({ api, token, chain, config }) {
 	assert.ok(sourceToken, `Direct USDC issuance is not available for ${program.programId}`);
 	console.log(`Issuing a new ${program.programId} card`);
 
-	const query = new URLSearchParams({
+	const query = {
 		programId: program.programId,
 		sourceChain: sourceToken.chain,
 		sourceTokenMint: sourceToken.sourceTokenMint,
 		sourceAmount: config.sourceAmount,
 		buyerAddress: chain.address,
-	});
+	};
 	await runOrder({
-		api,
+		session,
 		token,
 		chain,
 		config,
@@ -444,15 +387,12 @@ async function issueCard({ api, token, chain, config }) {
 }
 
 /** Reload flow: /partner/v1/orders/reload for an existing reloadable card. */
-async function reloadCard({ api, token, chain, config, cards }) {
+async function reloadCard({ session, token, chain, config, cards }) {
 	const card = cards.find((candidate) => candidate.id === config.cardId);
 	assert.ok(card, "PARTNER_CARD_ID does not belong to the signed-in sandbox customer");
 	assert.equal(card.capabilities?.canReload, true, "The selected card is not reloadable");
 
-	const discovery = await api.request(
-		`/partner/v1/orders/reload/programs?sourceChain=${encodeURIComponent(config.sourceChain)}`,
-		{ token },
-	);
+	const discovery = await session.listPrograms("reload", config.sourceChain);
 	const program = discovery?.programs?.find(
 		(candidate) =>
 			candidate.programId === card.programId && candidate.currencies.includes(card.currency),
@@ -460,16 +400,16 @@ async function reloadCard({ api, token, chain, config, cards }) {
 	assert.ok(program, "The card program and currency are not available on the selected chain");
 	const sourceToken = directUsdcToken(program, chain);
 	assert.ok(sourceToken, "Direct USDC reload is not available for this card and chain");
-	const query = new URLSearchParams({
+	const query = {
 		cardId: card.id,
 		programId: program.programId,
 		sourceChain: sourceToken.chain,
 		sourceTokenMint: sourceToken.sourceTokenMint,
 		sourceAmount: config.sourceAmount,
 		buyerAddress: chain.address,
-	});
+	};
 	await runOrder({
-		api,
+		session,
 		token,
 		chain,
 		config,
@@ -482,8 +422,8 @@ async function reloadCard({ api, token, chain, config, cards }) {
 }
 
 /** Issue a first card, or reload the selected card when the customer already has cards. */
-async function issueOrReload({ api, token, chain, config }) {
-	const cardResponse = await api.request("/partner/v1/cards", { token });
+async function issueOrReload({ session, token, chain, config }) {
+	const cardResponse = await session.listCards();
 	const cards = cardResponse?.cards || [];
 	console.log(`Found ${cards.length} cards for this sandbox customer`);
 	cards.forEach((card) => {
@@ -495,14 +435,14 @@ async function issueOrReload({ api, token, chain, config }) {
 	});
 
 	if (cards.length === 0) {
-		await issueCard({ api, token, chain, config });
+		await issueCard({ session, token, chain, config });
 		return;
 	}
-	await reloadCard({ api, token, chain, config, cards });
+	await reloadCard({ session, token, chain, config, cards });
 }
 
 module.exports = {
-	PartnerApi,
+	signIn,
 	env,
 	issueOrReload,
 	loadPartnerConfig,

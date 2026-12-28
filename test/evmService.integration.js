@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const { ethers } = require("ethers");
 const { TESTNET_CHAINIDS, USDC_ADDRESS, ZebecCardEvmService } = require("../dist");
 const {
-	PartnerApi,
+	signIn,
 	env,
 	issueOrReload,
 	loadPartnerConfig,
@@ -26,7 +26,7 @@ function loadConfig() {
 	};
 }
 
-function evmChain({ api, token, wallet, config }) {
+function evmChain({ session, wallet, config }) {
 	return {
 		id: config.chainId,
 		address: wallet.address,
@@ -38,7 +38,7 @@ function evmChain({ api, token, wallet, config }) {
 			assert.equal(intent.feeAuthorization?.messageLayout, "DIRECT_PAYMENT_V2");
 			assert.equal(Number(intent.feeAuthorization?.chainId), config.chainId);
 			const service = new ZebecCardEvmService(wallet, {
-				getProfile: () => api.request("/partner/v1/profile", { token }),
+				getProfile: () => session.getProfile(),
 			});
 			const transaction = await service.purchaseCard({ intent });
 			save({ txHash: transaction.hash });
@@ -54,8 +54,7 @@ function evmChain({ api, token, wallet, config }) {
 describe("EVM live sandbox integration", () => {
 	it("issues a first card, or reloads an existing Carbon card, through the Partner API and ZebecCardEvmService", async () => {
 		const config = loadConfig();
-		const api = new PartnerApi(config);
-		const token = await api.signIn();
+		const { session, token } = await signIn(config);
 		const provider = new ethers.JsonRpcProvider(config.rpcUrl, config.chainId, {
 			staticNetwork: true,
 		});
@@ -67,8 +66,8 @@ describe("EVM live sandbox integration", () => {
 				BigInt(config.chainId),
 				"RPC chain does not match EVM_CHAIN_ID",
 			);
-			const chain = evmChain({ api, token, wallet, config });
-			await issueOrReload({ api, token, chain, config });
+			const chain = evmChain({ session, wallet, config });
+			await issueOrReload({ session, token, chain, config });
 		} finally {
 			provider.destroy();
 		}
