@@ -105,10 +105,8 @@ export class ZebecCardSolanaService {
 		const { provider, network } = this.cardService;
 		const buyer = (provider.publicKey ?? provider.wallet?.publicKey)?.toBase58();
 		if (!buyer) throw new Error("A connected Solana wallet is required");
-		if (
-			quote.payment.chain !== "SOLANA" ||
-			(quote.payment.network === "MAINNET") !== (network === "mainnet-beta")
-		)
+		const quoteNetwork = network === "mainnet-beta" ? "MAINNET" : "TESTNET";
+		if (quote.payment?.chain !== "SOLANA" || quote.payment.network !== quoteNetwork)
 			throw new Error("Partner quote does not match the Solana network");
 
 		const message = Buffer.from(auth.signatureData.messageBase64, "base64");

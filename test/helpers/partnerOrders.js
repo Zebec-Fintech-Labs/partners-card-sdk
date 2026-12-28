@@ -174,22 +174,44 @@ async function ensureCompleteProfile(api, token) {
  * reserving another one (the API answers HTTP 409 while an intent for the program is still pending)
  * or paying twice. See docs.zebec.io partner-api/integration-operations "Resume an interrupted top-up".
  */
-const ATTEMPTS_FILE = path.join(__dirname, "..", ".partner-orders.local.json");
+const ATTEMPTS_DIR = path.join(__dirname, "..", ".partner-orders.local");
+const LEGACY_ATTEMPTS_FILE = `${ATTEMPTS_DIR}.json`;
 
-function readAttempts() {
+function readCheckpoint(file) {
 	try {
-		return JSON.parse(fs.readFileSync(ATTEMPTS_FILE, "utf8"));
+		return JSON.parse(fs.readFileSync(file, "utf8"));
 	} catch (error) {
-		if (error.code === "ENOENT") return {};
+		if (error.code === "ENOENT") return undefined;
 		throw error;
 	}
 }
 
-function writeAttempt(key, attempt) {
-	const attempts = readAttempts();
-	if (attempt) attempts[key] = attempt;
-	else delete attempts[key];
-	fs.writeFileSync(ATTEMPTS_FILE, `${JSON.stringify(attempts, null, "\t")}\n`, { mode: 0o600 });
+function writeCheckpoint(file, attempt) {
+	fs.mkdirSync(ATTEMPTS_DIR, { recursive: true, mode: 0o700 });
+	const temporary = `${file}.${randomUUID()}.tmp`;
+	try {
+		fs.writeFileSync(temporary, `${JSON.stringify(attempt, null, "\t")}\n`, { mode: 0o600 });
+		fs.renameSync(temporary, file);
+	} finally {
+		fs.rmSync(temporary, { force: true });
+	}
+}
+
+function checkpointIdentity(token) {
+	// The API already authenticated this session. These claims only partition local files.
+	let claims;
+	try {
+		claims = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8"));
+	} catch {
+		throw new Error("Expected a Partner API delegated access token for checkpoint recovery");
+	}
+	const identity = [claims?.partnerId, claims?.platformId, claims?.sub];
+	assert.ok(
+		claims?.scope === "partner-delegated" &&
+			identity.every((value) => typeof value === "string" && value.length > 0),
+		"Partner API access token is missing the delegated customer or partner identity",
+	);
+	return identity;
 }
 
 const unwrapIntent = (payload) =>
@@ -206,7 +228,7 @@ const transactionStatusOf = (status) =>
 
 /**
  * Quote → sign → reserve → pay → confirm for /partner/v1/orders/{create|reload}, resuming a
- * saved attempt for the same customer wallet, program and card when one exists.
+ * saved attempt for the same partner, customer, wallet, program and card when one exists.
  *
  * `chain` supplies the wallet: `id`, `address`, `isUsdc(mint)`, `signMessage(message)`, an optional
  * `assertFunded()`, `pay(intent, save)` which must save `txHash`, and `waitForPayment(attempt)` which
@@ -214,33 +236,53 @@ const transactionStatusOf = (status) =>
  */
 async function runOrder({ api, token, chain, config, operation, programId, cardId, query, label }) {
 	const root = `/partner/v1/orders/${operation}`;
-	const key = [config.baseUrl, chain.id, chain.address, operation, programId, cardId || "new"].join(
-		"|",
-	);
-	let attempt = readAttempts()[key];
-	// Older versions of this test kept confirmed orders while waiting for fulfillment.
-	if (attempt?.statusUrl) {
-		console.log(`Forgetting already confirmed order ${attempt.orderId}`);
-		writeAttempt(key, null);
-		attempt = undefined;
-	}
-	attempt ||= config.intentId ? { intentId: config.intentId } : {};
-	const save = (patch) => {
-		attempt = { ...attempt, ...patch, updatedAt: new Date().toISOString() };
-		writeAttempt(key, attempt);
-	};
+	const orderKey = [config.baseUrl, chain.id, chain.address, operation, programId, cardId || "new"];
+	const key = createHash("sha256")
+		.update(JSON.stringify([...checkpointIdentity(token), ...orderKey]))
+		.digest("hex");
+	const file = path.join(ATTEMPTS_DIR, `${key}.json`);
 	const readIntent = async (intentId) =>
 		unwrapIntent(await api.request(`${root}/${encodeURIComponent(intentId)}`, { token }));
 
+	let attempt = readCheckpoint(file);
 	let intent;
+	if (!attempt) {
+		const legacy = readCheckpoint(LEGACY_ATTEMPTS_FILE)?.[orderKey.join("|")];
+		if (
+			legacy?.intentId &&
+			!legacy.statusUrl &&
+			(!config.intentId || config.intentId === legacy.intentId)
+		) {
+			// The old file did not identify its owner. Import its transaction only after an authorized read.
+			try {
+				intent = await readIntent(legacy.intentId);
+				assert.equal(
+					intent?.intentId,
+					legacy.intentId,
+					"Legacy checkpoint returned a different intent",
+				);
+				attempt = legacy;
+				writeCheckpoint(file, attempt);
+			} catch (error) {
+				if (error.status !== 404 || config.intentId) throw error;
+			}
+		}
+	}
+	if (!attempt || Object.keys(attempt).length === 0)
+		attempt = config.intentId ? { intentId: config.intentId } : {};
+	const save = (patch) => {
+		attempt = { ...attempt, ...patch, updatedAt: new Date().toISOString() };
+		writeCheckpoint(file, attempt);
+	};
+
 	if (attempt.intentId) {
 		console.log(`Resuming ${operation} intent ${attempt.intentId}`);
-		intent = await readIntent(attempt.intentId);
+		intent ??= await readIntent(attempt.intentId);
 		const payable = intent?.status === "PENDING" && intent?.feeAuthorization;
 		if (!payable && !intent?.orderId && !intent?.txHash && !attempt.txHash) {
 			console.log(`Discarding unpaid intent ${attempt.intentId} with status ${intent?.status}`);
 			attempt = {};
-			writeAttempt(key, null);
+			writeCheckpoint(file, attempt);
 			intent = undefined;
 		}
 	}
@@ -336,7 +378,8 @@ async function runOrder({ api, token, chain, config, operation, programId, cardI
 	);
 	assert.ok(orderId, "Confirmation did not return an orderId");
 	assert.ok(statusUrl, "Confirmation did not return a statusUrl");
-	writeAttempt(key, null);
+	// Keep an empty checkpoint so a finished attempt cannot be imported again from the old file.
+	writeCheckpoint(file, {});
 
 	// Testnet orders are not fulfilled, so check that the order is accepted without waiting for it.
 	const transactionStatus = transactionStatusOf(await api.request(statusUrl, { token }));

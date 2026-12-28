@@ -257,6 +257,7 @@ export class ZebecCardEvmService {
 		if (balance < amount) {
 			if (!wrapNative || ethers.getAddress(await card.wEth()) !== tokenAddress)
 				throw new Error("Insufficient payment token balance");
+			assertFresh(validUntil);
 			const wrap = await this.signer.sendTransaction({
 				to: tokenAddress,
 				value: amount - balance,
@@ -265,6 +266,7 @@ export class ZebecCardEvmService {
 			await wrap.wait();
 		}
 		if ((await token.allowance(buyer, proxy)) < amount) {
+			assertFresh(validUntil);
 			const approval = await token.approve(proxy, amount, { chainId });
 			await approval.wait();
 		}

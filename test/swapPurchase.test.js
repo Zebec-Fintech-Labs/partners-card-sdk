@@ -180,6 +180,29 @@ describe("EVM signed card purchases", () => {
 		await assert.rejects(cards.purchaseCard(await purchase(false)), /cardholder email/);
 		assert.deepEqual(calls, []);
 	});
+	it("does not approve wrapped tokens if the intent expires during wrapping", async () => {
+		const input = await purchase(true);
+		const card = ZebecCard__factory.connect();
+		const paymentToken = ERC20__factory.connect();
+		ZebecCard__factory.connect = () => ({ ...card, wEth: async () => token });
+		ERC20__factory.connect = () => ({ ...paymentToken, balanceOf: async () => 0n });
+		const now = Date.now;
+		const expiresAt = Number(input.intent.feeAuthorization.signatureData.validUntil) * 1000;
+		signer.sendTransaction = async () => {
+			calls.push(["wrap"]);
+			return {
+				wait: async () => {
+					Date.now = () => expiresAt;
+				},
+			};
+		};
+		try {
+			await assert.rejects(service.purchaseCard({ ...input, wrapNative: true }), /expired/);
+			assert.deepEqual(calls, [["wrap"]]);
+		} finally {
+			Date.now = now;
+		}
+	});
 	function bscTestnet(runtime) {
 		chainId = 97;
 		proxy = ZEBEC_CARD_ADDRESS[97];

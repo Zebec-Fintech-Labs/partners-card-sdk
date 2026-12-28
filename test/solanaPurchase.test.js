@@ -109,6 +109,11 @@ describe("Solana signed card purchases", () => {
 		await service.purchaseCard({ intent });
 		assert.equal(calls[0][1].reloadCardId, "card-1");
 	});
+	it("accepts a mainnet quote on mainnet", async () => {
+		cardService.network = "mainnet-beta";
+		intent.quote.payment.network = "MAINNET";
+		assert.equal((await service.purchaseCard({ intent })).signature, "tx-signature");
+	});
 	it("issues a Silver card", async () => {
 		intent.quote.programId = "silver-regional-na";
 		await service.purchaseCard({ intent });
@@ -130,6 +135,9 @@ describe("Solana signed card purchases", () => {
 		["a missing program", () => delete intent.quote.programId, /missing its card program/],
 		["a conflicting program", () => (intent.cardProgram = "silver-regional-na"), /different card/],
 		["a mainnet quote on devnet", () => (intent.quote.payment.network = "MAINNET"), /network/],
+		["a testnet quote on mainnet", () => (cardService.network = "mainnet-beta"), /network/],
+		["an unknown quote network", () => (intent.quote.payment.network = "DEVNET"), /network/],
+		["a missing quote network", () => delete intent.quote.payment.network, /network/],
 		["an EVM quote", () => (intent.quote.payment.chain = "ETHEREUM"), /network/],
 		["a disconnected wallet", () => (cardService.provider = {}), /connected/],
 		[

@@ -132,4 +132,5 @@ dist
 .DS_Store
 # Local Partner API order progress written by the integration tests
 test/.partner-orders.local.json
+test/.partner-orders.local/
 test/partner-sandbox-quickstart.mjs
