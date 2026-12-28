@@ -194,6 +194,7 @@ export interface PartnerOrderIntent {
 	status: "PENDING" | "CONFIRMING" | "COMPLETED" | "EXPIRED" | "FAILED";
 	expiresAt: string;
 	orderId?: string;
+	txHash?: string;
 	cardProgram?: string;
 	quote?: PartnerQuote;
 	feeAuthorization?:

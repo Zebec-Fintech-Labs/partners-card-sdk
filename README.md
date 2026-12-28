@@ -5,7 +5,11 @@ Use one package to register customers, manage their cardholder profile, issue Si
 ## Install
 
 ```sh
-npm install @zebec-network/partners-card-sdk@^2 ethers@^6
+# In the SDK checkout on this preview branch
+yarn install --frozen-lockfile
+npm pack
+# In your application, install the generated tarball
+npm install /path/to/zebec-network-partners-card-sdk-2.0.0.tgz ethers@^6
 ```
 
 ## Register or sign in a customer
@@ -33,7 +37,58 @@ Associate the token and expiry with that customer's server-side session. An opti
 
 For issuance, collect the fields in `profile.missingFields` and save them with `session.updateProfile(fields)`. Continue once `isComplete` is true. The API locks edits once the issuer assigns a digital proxy.
 
-## Quote and reserve an issuance or reload
+## Buy a card with one call
+
+After sign-in and profile setup, call `session.listPrograms("create", sourceChain)`. Let the customer pick a `program` and a `token` from its `acceptedTokens`. Use the selected token's chain and mint exactly as returned. For a direct EVM USDC purchase, use the same connected signer for quote consent and payment.
+
+```ts
+import { ZebecCardEvmService } from "@zebec-network/partners-card-sdk";
+
+const walletCards = new ZebecCardEvmService(signer, {
+	getProfile: () => session.getProfile(),
+});
+const buyerAddress = await signer.getAddress();
+const result = await session.purchaseCard({
+	operation: "create",
+	query: {
+		programId: program.programId,
+		sourceChain: token.chain,
+		sourceTokenMint: token.sourceTokenMint,
+		sourceAmount: "100.00",
+		buyerAddress,
+	},
+	signQuote: async (quote) => {
+		await showQuoteAndWaitForApproval(quote);
+		return signer.signMessage(quote.signingMessage);
+	},
+	wallet: { kind: "evm", service: walletCards },
+	journal,
+});
+
+// Confirmation was accepted. Track issuer fulfillment separately.
+const status = await session.getOrderStatus(result.orderId);
+```
+
+The server SDK gets the quote, calls your `signQuote` callback, reserves the signed quote, checks the intent, runs the wallet service and submits the payment evidence. Show the debit, fees and card load before signing. The wallet asks for the on-chain payment separately and may need a token approval. For browser wallets, relay signing and payment requests through your application. Keep the delegated session on the server. An EVM adapter must return the submitted hash and a `wait()` function that reads the receipt from the chain.
+
+- For a Carbon reload, use `operation: "reload"` and add the existing `cardId` to `query`. Select the program and token using `listPrograms("reload", sourceChain)`.
+- For Solana, pass `wallet: { kind: "solana", service: solanaCards }` with a configured `ZebecCardSolanaService`. Return the base64 signature of the exact UTF-8 quote message from `signQuote`. For EVM swaps, configure the route resolver described below.
+- Use this method for EVM and Solana fee authorizations. Other payment methods use the individual API calls below. Checkout has its own deposit flow.
+- The result includes `intentId`, `payment`, `orderId` and `statusUrl`. Persist the order ID and poll with backoff until a terminal status. Only report fulfillment on `SUCCESS`.
+
+### Save progress and recover a purchase
+
+Supply a `PurchaseJournal` from your backend. Scope it to the partner, cardholder and a stable purchase request ID reused across retries. Keep the records private. Each method returns a promise and must finish the durable write before resolving.
+
+| Method | What your application saves |
+| --- | --- |
+| `begin({ operation, quote, proof })` | Atomically insert the signed request once. Return `true` only on first insert. Return `false` for duplicates to stop before reservation and payment. |
+| `saveIntent(intentId)` | Attach the reserved intent ID before the wallet can send funds. |
+| `savePayment(intentId, payment)` | Store the EVM hash before receipt waiting, or the finalized Solana signature as `txHash` plus `purchaseCounter`. |
+
+If a request stops, look up its saved state before taking further action. If reservation timed out, recover with `session.reserveOrder(operation, proof)` using the original proof. With an intent ID, read `session.getIntent(operation, intentId)`. Resume polling if it contains an order ID. If a payment may have been sent, check the wallet and chain even if no hash was saved. Never automatically send a second payment. On a failed evidence write, `PaymentSaveError` carries `intentId` and `payment` for recovery. After verifying the original payment, retry `session.confirmOrder(operation, intentId, payment)` with the same evidence.
+
+## Individual API calls for custom flows
 
 Choose an eligible program and funding token for the wallet's chain. The example uses the exact amount the customer wants to spend. For a reload, pass the existing Carbon card's `cardId` to `quoteOrder("reload", ...)` and use `"reload"` through reservation and confirmation. Use `session.listCards()` to find reload targets and inspect `capabilities.canReload`.
 

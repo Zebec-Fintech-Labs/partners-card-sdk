@@ -1,11 +1,12 @@
-import { createHash, createHmac, randomUUID } from "node:crypto";
+import { runPurchase, type PartnerPurchase, type PartnerPurchaseResult } from "./purchase";
+import { OrderService } from "./orderService";
+import { PartnerTransport, prefix, type PartnerTransportOptions } from "./partner-transport";
 
 import type {
 	PartnerCardSummary,
 	PartnerCards,
 	PartnerCheckout,
 	PartnerCheckoutReconciliation,
-	PartnerEvmAuthorization,
 	PartnerFundingProgram,
 	PartnerOrderConfirmation,
 	PartnerOrderIntent,
@@ -14,27 +15,26 @@ import type {
 	PartnerOtpDelivery,
 	PartnerOtpSession,
 	PartnerPaymentEvidence,
-	PartnerPaymentInstructions,
 	PartnerProfile,
 	PartnerProfileInput,
 	PartnerQuote,
 	PartnerQuoteQuery,
-	PartnerSolanaAuthorization,
 	PartnerToken,
 	PartnerTransactionQuery,
 	PartnerTransactions,
 	PartnerWalletProof,
 } from "./partner-api-types";
 
-export type * from "./partner-api-types";
+export { isEvmOrderIntent, isSolanaOrderIntent, PaymentSaveError } from "./purchase";
+export type { PartnerPurchase, PartnerPurchaseResult, PurchaseJournal } from "./purchase";
+export {
+	OrderService,
+	type OrderServiceConfig,
+	type OrderServiceRequestOptions,
+} from "./orderService";
+export { PartnerApiError, type PartnerTransportOptions } from "./partner-transport";
 
-export interface PartnerTransportOptions {
-	/** Assigned HTTPS Partner API origin, with no path, query or fragment. */
-	origin: string;
-	/** Per-request timeout in milliseconds. Defaults to 30 seconds. */
-	timeoutMs?: number;
-	fetch?: typeof fetch;
-}
+export type * from "./partner-api-types";
 
 export interface PartnerApiOptions extends PartnerTransportOptions {
 	keyId: string;
@@ -44,28 +44,6 @@ export interface PartnerApiOptions extends PartnerTransportOptions {
 export interface PartnerSessionOptions extends PartnerTransportOptions {
 	accessToken: string;
 }
-
-export class PartnerApiError extends Error {
-	readonly #payload: unknown;
-
-	constructor(
-		readonly status: number,
-		readonly correlationId: string | null,
-		readonly retryAfter: string | null,
-		payload: unknown,
-	) {
-		super(`Partner API returned HTTP ${status}`);
-		this.name = "PartnerApiError";
-		this.#payload = payload;
-	}
-
-	/** JSON error details for handling validation and conflicts. May contain customer data. */
-	get payload(): unknown {
-		return this.#payload;
-	}
-}
-
-const prefix = "/partner/v1";
 
 function urlSegment(id: string): string {
 	if (!id || id === "." || id === "..") throw new TypeError("Expected a resource ID");
@@ -92,69 +70,12 @@ function withQuery(path: string, query: Record<string, string | number | undefin
 	return params.size ? `${path}?${params}` : path;
 }
 
-class PartnerTransport {
-	readonly origin: string;
-	readonly timeoutMs: number;
-	readonly fetch: typeof fetch;
-
-	constructor({
-		origin,
-		timeoutMs = 30_000,
-		fetch: fetchImpl = globalThis.fetch,
-	}: PartnerTransportOptions) {
-		const url = new URL(origin);
-		if (url.protocol !== "https:" || url.username || url.password || url.href !== `${url.origin}/`)
-			throw new TypeError("Expected the assigned HTTPS Partner API origin");
-		if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647)
-			throw new RangeError("Invalid Partner API timeout");
-		this.origin = url.origin;
-		this.timeoutMs = timeoutMs;
-		this.fetch = fetchImpl;
-	}
-
-	async request<Response>(
-		method: "GET" | "POST" | "PATCH",
-		path: string,
-		headers: Record<string, string>,
-		body?: string,
-	): Promise<Response> {
-		const response = await this.fetch(`${this.origin}${prefix}${path}`, {
-			method,
-			headers: {
-				Accept: "application/json",
-				...headers,
-				...(body !== undefined && { "Content-Type": "application/json" }),
-			},
-			body,
-			redirect: "error",
-			cache: "no-store",
-			signal: AbortSignal.timeout(this.timeoutMs),
-		});
-		if (!response.ok) {
-			const payload: unknown = await response.json().catch(() => undefined);
-			throw new PartnerApiError(
-				response.status,
-				response.headers.get("x-correlation-id"),
-				response.headers.get("retry-after"),
-				payload,
-			);
-		}
-		return (await response.json()) as Response;
-	}
-}
-
 /** Server-side Partner API client for operations signed with partner credentials. */
 export class PartnerApi {
-	readonly #transport: PartnerTransport;
-	readonly #keyId: string;
-	readonly #secret: string;
+	readonly #service: OrderService;
 
-	constructor({ keyId, secret, ...options }: PartnerApiOptions) {
-		if (!keyId?.trim() || !secret?.trim())
-			throw new TypeError("Partner key ID and secret are required");
-		this.#transport = new PartnerTransport(options);
-		this.#keyId = keyId;
-		this.#secret = secret;
+	constructor({ origin, ...options }: PartnerApiOptions) {
+		this.#service = new OrderService({ ...options, baseUrl: origin });
 	}
 
 	getRegistrationStatus(email: string): Promise<{ registered: boolean }> {
@@ -171,9 +92,9 @@ export class PartnerApi {
 
 	withSession(accessToken: string): PartnerSession {
 		return new PartnerSession({
-			origin: this.#transport.origin,
-			timeoutMs: this.#transport.timeoutMs,
-			fetch: this.#transport.fetch,
+			origin: this.#service.transport.origin,
+			timeoutMs: this.#service.transport.timeoutMs,
+			fetch: this.#service.transport.fetch,
 			accessToken,
 		});
 	}
@@ -203,24 +124,7 @@ export class PartnerApi {
 	}
 
 	#signedPost<Response>(path: string, payload?: object): Promise<Response> {
-		const body = payload === undefined ? undefined : JSON.stringify(payload);
-		const timestamp = String(Date.now());
-		const bodyHash = createHash("sha256")
-			.update(body ?? "", "utf8")
-			.digest("hex");
-		const message = [timestamp, "POST", prefix + path, bodyHash].join("\n");
-		const signature = createHmac("sha256", this.#secret).update(message, "utf8").digest("hex");
-		return this.#transport.request(
-			"POST",
-			path,
-			{
-				"X-Partner-Key": this.#keyId,
-				"X-Timestamp": timestamp,
-				"X-Nonce": randomUUID(),
-				"X-Signature": signature,
-			},
-			body,
-		);
+		return this.#service.signedPost<Response>(prefix + path, payload, false);
 	}
 }
 
@@ -273,6 +177,11 @@ export class PartnerSession {
 		sourceChain: string,
 	): Promise<{ programs: PartnerFundingProgram[] }> {
 		return this.#request("GET", withQuery(`${ordersPath(operation)}/programs`, { sourceChain }));
+	}
+
+	/** Quote, reserve, pay once and submit confirmation. Poll the returned order ID for fulfillment. */
+	purchaseCard(input: PartnerPurchase): Promise<PartnerPurchaseResult> {
+		return runPurchase(this, input);
 	}
 
 	quoteOrder<Operation extends PartnerOrderOperation>(
@@ -329,31 +238,11 @@ export class PartnerSession {
 	): Promise<Response> {
 		return this.#transport.request(
 			method,
-			path,
+			prefix + path,
 			{
 				Authorization: `Bearer ${this.#accessToken}`,
 			},
 			payload === undefined ? undefined : JSON.stringify(payload),
 		);
 	}
-}
-
-/** Narrow an API intent for the EVM purchase service. The wallet still validates the authorization. */
-export function isEvmOrderIntent(
-	intent: PartnerOrderIntent,
-): intent is PartnerOrderIntent & { status: "PENDING"; feeAuthorization: PartnerEvmAuthorization } {
-	return intent.status === "PENDING" && intent.feeAuthorization?.scheme === "EVM_CARD_V2_EIP712";
-}
-
-/** Narrow an API intent for the Solana purchase service, which requires payment instructions. */
-export function isSolanaOrderIntent(intent: PartnerOrderIntent): intent is PartnerOrderIntent & {
-	status: "PENDING";
-	feeAuthorization: PartnerSolanaAuthorization;
-	quote: PartnerQuote & { payment: PartnerPaymentInstructions };
-} {
-	return (
-		intent.status === "PENDING" &&
-		intent.feeAuthorization?.scheme === "SOLANA_CARD_V2_ED25519" &&
-		intent.quote?.payment?.chain === "SOLANA"
-	);
 }

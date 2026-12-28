@@ -3,7 +3,7 @@ const { createHash, randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { createInterface } = require("node:readline/promises");
-const { PartnerApi } = require("@zebec-network/partners-card-sdk/server");
+const { OrderService, PartnerSession } = require("@zebec-network/partners-card-sdk/server");
 require("dotenv").config({ quiet: true });
 
 function env(...names) {
@@ -46,32 +46,10 @@ function loadPartnerConfig() {
 }
 
 async function signIn(config) {
-	const api = new PartnerApi({
-		origin: config.baseUrl,
-		keyId: config.keyId,
-		secret: config.secret,
-	});
-	if (config.accessToken)
-		return { session: api.withSession(config.accessToken), token: config.accessToken };
-	const email = requiredEnv("PARTNER_USER_EMAIL");
-	let code = config.otpCode;
-	if (!code) {
-		const delivery = await api.sendOtp({ email });
-		if (!process.stdin.isTTY) {
-			throw new Error(
-				"A sandbox OTP was sent. Set PARTNER_OTP_CODE in .env and rerun this test, or provide PARTNER_ACCESS_TOKEN.",
-			);
-		}
-		const terminal = createInterface({ input: process.stdin, output: process.stdout });
-		try {
-			code = (await terminal.question(`Code sent to ${delivery.maskedEmail}: `)).trim();
-		} finally {
-			terminal.close();
-		}
-	}
-	const { accessToken } = await api.verifyOtp({ email, code });
-	assert.ok(accessToken, "OTP verification did not return an access token");
-	return { session: api.withSession(accessToken), token: accessToken };
+	const { baseUrl, keyId, secret, accessToken, otpCode, email } = config;
+	const service = new OrderService({ baseUrl, keyId, secret, accessToken, otpCode, email });
+	const token = await service.signIn();
+	return { session: new PartnerSession({ origin: baseUrl, accessToken: token }), token };
 }
 
 const directUsdcToken = (program, chain) =>
