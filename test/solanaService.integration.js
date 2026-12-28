@@ -6,7 +6,7 @@ const { createAnchorProvider, ZebecCardV2Service } = require("@zebec-network/zeb
 const { ethers } = require("ethers");
 const { ZebecCardSolanaService } = require("../dist");
 const {
-	PartnerApi,
+	signIn,
 	env,
 	issueOrReload,
 	loadPartnerConfig,
@@ -55,7 +55,7 @@ async function settle(connection, signature, blockhash) {
 	throw new Error(`Timed out waiting for transaction ${signature}; rerun to resume it`);
 }
 
-async function solanaChain({ api, token, keypair, connection, config }) {
+async function solanaChain({ session, keypair, connection, config }) {
 	const address = keypair.publicKey.toBase58();
 	const signingKey = createPrivateKey({
 		key: Buffer.concat([PKCS8_ED25519_PREFIX, keypair.secretKey.subarray(0, 32)]),
@@ -82,7 +82,7 @@ async function solanaChain({ api, token, keypair, connection, config }) {
 	);
 	const usdc = new PublicKey((await cardService.getCardConfigInfo()).usdcMint).toBase58();
 	const service = new ZebecCardSolanaService(cardService, {
-		getProfile: () => api.request("/partner/v1/profile", { token }),
+		getProfile: () => session.getProfile(),
 	});
 
 	return {
@@ -151,9 +151,8 @@ describe("Solana live sandbox integration", () => {
 			DEVNET_GENESIS_HASH,
 			"Live Solana tests only run on devnet",
 		);
-		const api = new PartnerApi(config);
-		const token = await api.signIn();
-		const chain = await solanaChain({ api, token, keypair, connection, config });
-		await issueOrReload({ api, token, chain, config });
+		const session = await signIn(config);
+		const chain = await solanaChain({ session, keypair, connection, config });
+		await issueOrReload({ session, chain, config });
 	});
 });

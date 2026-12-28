@@ -1,6 +1,6 @@
 # Zebec Partners Card SDK
 
-Version 2 pays a pending Silver or Carbon order intent using its backend-signed EVM fee authorization. Direct USDC purchases call `buyCardDirectV2`. Purchases that convert another token to USDC call `swapAndBuyV2`. Both calls include the signed fee and expiry.
+Use one package to register customers, manage their cardholder profile, issue Silver or Carbon cards, and reload existing Carbon cards. The `/server` entry point wraps Partner API v1. The package root provides EVM and Solana wallet payment services.
 
 ## Install
 
@@ -8,36 +8,81 @@ Version 2 pays a pending Silver or Carbon order intent using its backend-signed 
 npm install @zebec-network/partners-card-sdk@^2 ethers@^6
 ```
 
-## Purchase and confirm
+## Register or sign in a customer
 
-Use your authenticated Partner API client and your assigned API origin. Choose the `create` or `reload` operation for the customer's order.
+Use the assigned HTTPS Partner API origin and keep the partner key, secret, and delegated tokens on your server. The server entry point uses Node.js 22 or later.
 
-1. Get the program and token from `GET /partner/v1/orders/{operation}/programs`. Request the quote from `GET /partner/v1/orders/{operation}/quote`.
-2. Have the funding wallet sign the quote's signing message. Submit the proof to `POST /partner/v1/orders/{operation}` and retain the returned intent ID.
-3. For a fee-authorized EVM payment, pass the pending intent, including its `cardProgram` or `quote.programId`, to the SDK. The signer must be connected to the quoted chain. Partner credentials stay in your API client.
+```ts
+import { PartnerApi } from "@zebec-network/partners-card-sdk/server";
+
+const api = new PartnerApi({
+	origin: process.env.PARTNER_API_ORIGIN!,
+	keyId: process.env.PARTNER_KEY_ID!,
+	secret: process.env.PARTNER_SECRET!,
+});
+
+const { maskedEmail } = await api.sendOtp({ email }); // Show the delivery hint to the customer.
+
+// After the customer enters the emailed code, pass it as a string.
+const { accessToken, expiresIn, userId, isNewUser } = await api.verifyOtp({ email, code });
+const session = api.withSession(accessToken);
+const profile = await session.getProfile();
+```
+
+Associate the token and expiry with that customer's server-side session. An optional `api.getRegistrationStatus(email)` checks whether the customer is already linked to your integration. Before the token expires, call `session.refreshToken()` and use its replacement token with `api.withSession()`. If a service already has a delegated token, it can construct `new PartnerSession({ origin, accessToken })` directly.
+
+For issuance, collect the fields in `profile.missingFields` and save them with `session.updateProfile(fields)`. Continue once `isComplete` is true. The API locks edits once the issuer assigns a digital proxy.
+
+## Quote and reserve an issuance or reload
+
+Choose an eligible program and funding token for the wallet's chain. The example uses the exact amount the customer wants to spend. For a reload, pass the existing Carbon card's `cardId` to `quoteOrder("reload", ...)` and use `"reload"` through reservation and confirmation. Use `session.listCards()` to find reload targets and inspect `capabilities.canReload`.
+
+```ts
+const operation = "create";
+const { programs } = await session.listPrograms(operation, sourceChain);
+// Let the customer choose an eligible program and token from programs.
+const quote = await session.quoteOrder(operation, {
+	programId: selectedProgram.programId,
+	sourceChain,
+	sourceTokenMint: selectedToken.sourceTokenMint,
+	sourceAmount: "100.00",
+	buyerAddress,
+});
+
+// Show the debit and card load, then ask the funding wallet to sign the exact message.
+const signature = await fundingWallet.signMessage(quote.signingMessage);
+const intent = await session.reserveOrder(operation, { quoteId: quote.quoteId, signature });
+```
+
+Persist the accepted quote and intent ID. If the reservation response is interrupted, retry with the original quote ID and signature. See `quote.payment` for instructions. For deposit rails, submit the transfer using those instructions and pass its confirmed transaction evidence to `session.confirmOrder()`.
+
+## Pay and confirm on EVM
 
 ```ts
 import { ZebecCardEvmService } from "@zebec-network/partners-card-sdk";
+import { isEvmOrderIntent } from "@zebec-network/partners-card-sdk/server";
 
-// Scope this client to the cardholder session that created the intent.
-const cards = new ZebecCardEvmService(signer, {
-	getProfile: () => partnerApi.getProfile(), // GET /partner/v1/profile (profile:read)
-	resolveSwapRoute: request => routingService.getExecutableRoute(request),
+if (!isEvmOrderIntent(intent)) throw new Error("Expected a payable EVM intent");
+
+const walletCards = new ZebecCardEvmService(signer, {
+	getProfile: () => session.getProfile(),
+	resolveSwapRoute: (request) => routingService.getExecutableRoute(request),
 });
-const tx = await cards.purchaseCard({ intent });
+const tx = await walletCards.purchaseCard({ intent });
 
-// These are application callbacks. Save the hash before waiting for a receipt.
+// Save the submitted hash against the intent before waiting for a receipt.
 await payments.save(intent.intentId, tx.hash);
 const receipt = await tx.wait();
 if (!receipt || receipt.status !== 1) throw new Error("Payment has no successful receipt");
-const order = await partnerApi.confirm(operation, intent.intentId, { txHash: receipt.hash });
+const { orderId } = await session.confirmOrder(operation, intent.intentId, { txHash: receipt.hash });
+const status = await session.getOrderStatus(orderId);
 ```
 
-The confirmation endpoint is `POST /partner/v1/orders/{operation}/{intentId}/confirm`. Poll the returned `statusUrl` for fulfillment. If waiting or confirmation fails, reconcile the saved transaction and resume confirmation for the same intent. A successful receipt records the payment. The order status records issuance or reload.
+Poll `getOrderStatus(orderId)` until fulfillment reaches a terminal state. On `SUCCESS`, use the returned `cardId` to read the card with `session.getCard(cardId)`. For activity, call `session.listCardTransactions(cardId, { page, take })`. If receipt waiting or confirmation is interrupted, check the saved transaction and `session.getIntent(operation, intentId)` before resuming confirmation with the same evidence. A successful receipt records payment. Order status records issuer fulfillment.
 
 ### Swap purchases
 
-Use the same purchase call for direct and swap payments. Both create and reload intents must include the stable program ID string (for example, `carbon-intl`) as `cardProgram` or `quote.programId`. If both are present, they must match. The SDK derives the v2 contract argument from the lowercase, hyphen-separated program ID. A `carbon` segment selects `reloadable`; a `silver` segment selects `non_reloadable`. The segment can appear anywhere in the ID. IDs with both types or neither type are rejected before wallet approval. The SDK hashes the email from the delegated profile using the contract’s SHA-256 encoding. You can reuse the existing authenticated profile response in the getProfile callback. The SDK verifies the signed message layout and automatically selects the contract method. A direct USDC authorization skips the route resolver. A swap authorization invokes it with the intent ID, chain, buyer, card proxy, token addresses, exact input and minimum USDC output in base units.
+Use the same purchase call for direct and swap payments. Both create and reload intents must include the stable program ID string (for example, `carbon-intl`) as `cardProgram` or `quote.programId`. If both are present, they must match. Direct USDC payments call `buyCardDirectV2`; swap payments call `swapAndBuyV2`. The SDK derives the v2 contract argument from the lowercase, hyphen-separated program ID. A `carbon` segment selects `reloadable`; a `silver` segment selects `non_reloadable`. The segment can appear anywhere in the ID. IDs with both types or neither type are rejected before wallet approval. The SDK hashes the email from the delegated profile using the contract’s SHA-256 encoding. Use the same cardholder session for the `getProfile` callback and the intent. The SDK verifies the signed message layout and automatically selects the contract method. A direct USDC authorization skips the route resolver. A swap authorization invokes it with the intent ID, chain, buyer, card proxy, token addresses, exact input and minimum USDC output in base units.
 
 In the example, `routingService` is your application's trusted route source. Its resolver returns an executable `EvmSwapRoute`. If your service supplies human-readable 1inch parameters, use `fromPartnerSwapParams(rawQuote.swapParams, sourceDecimals, settlementDecimals)` inside the resolver. The SDK validates the returned route before requesting approval. For an integration that already has an executable route, the optional `route` argument reuses it.
 
@@ -49,14 +94,17 @@ Pass `wrapNative: true` for an authorized wrapped-native source if the wallet sh
 
 ```ts
 import { ZebecCardSolanaService } from "@zebec-network/partners-card-sdk";
+import { isSolanaOrderIntent } from "@zebec-network/partners-card-sdk/server";
 import { createAnchorProvider, ZebecCardV2Service } from "@zebec-network/zebec-card-v2-sdk";
+
+if (!isSolanaOrderIntent(intent)) throw new Error("Expected a payable Solana intent");
 
 const provider = createAnchorProvider(connection, wallet, { commitment: "confirmed" });
 const cards = new ZebecCardSolanaService(ZebecCardV2Service.create(provider, "mainnet-beta"), {
-	getProfile: () => partnerApi.getProfile(),
+	getProfile: () => session.getProfile(),
 });
 const { signature, purchaseCounter } = await cards.purchaseCard({ intent });
-const order = await partnerApi.confirm(operation, intent.intentId, {
+const { orderId } = await session.confirmOrder(operation, intent.intentId, {
 	txHash: signature,
 	purchaseCounter,
 });
@@ -65,6 +113,16 @@ const order = await partnerApi.confirm(operation, intent.intentId, {
 The intent must include its accepted `quote`. If a recovered intent omits it, merge in the quote you saved. The SDK checks the wallet, network, expiry and purchase counter. For a direct USDC payment it also checks that the signed amount matches the quote. For a swap it passes on the Jupiter transaction supplied in the authorization, because the signature covers those exact bytes.
 
 `purchaseCard` resolves after the transaction is finalized. If it rejects after the wallet has signed, the payment may still have landed. Save the signature inside your wallet's `signTransaction` callback, before returning the signed transaction, and check it on-chain before paying again. The purchase counter is shared by all buyers, so another purchase can make an authorization stale. The SDK rejects a stale counter before asking the wallet to sign.
+
+## Aleo card checkout
+
+Where checkout is enabled, call `session.createCheckout({ requestId, programId })` to fund a new Carbon card, or `session.reloadCheckout({ requestId, cardId })` to reload one. Generate a UUID once per checkout and let retries reuse it. Show the customer the returned deposit instructions and use `session.getCheckout(operation, orderId)` to check for `card_funded`.
+
+For integrations using manual approval, the partner client exposes `api.quoteCheckout()` and `api.approveCheckout()`. Use `api.reconcileCheckout()` to record a verified late payment for review.
+
+## API errors
+
+`PartnerApiError` exposes the HTTP `status`, `correlationId`, `retryAfter` header, and parsed `payload` when available. Use the status and correlation ID for logs, and inspect the payload when handling validation or order conflicts. Each SDK call sends a single request with a configurable timeout. Respect `retryAfter` on rate limits and preserve quote IDs, checkout request IDs, intent IDs, and original payment evidence when retrying.
 
 ## EVM deployments
 
@@ -90,6 +148,6 @@ Chain 97 uses the signing backend’s registry address `0x53E1Ffb703298744670a7F
 
 ## Migration from 1.x
 
-Replace the EVM API-key constructor and `purchaseCardWithUsdc` with the signer and cardholder-scoped options shown above, then call `purchaseCard` with the current Partner API intent. The SDK reads the network from the wallet and verifies the fee signature against the proxy's current admin and buyer nonce before approval. It returns the submitted ethers transaction so the application can retain the hash immediately. Move legacy quote, order lookup, and submission calls into your authenticated Partner API client.
+Replace the EVM API-key constructor and `purchaseCardWithUsdc` with the signer and cardholder-scoped options shown above, then call `purchaseCard` with the current Partner API intent. The SDK reads the network from the wallet and verifies the fee signature against the proxy's current admin and buyer nonce before approval. It returns the submitted ethers transaction so the application can retain the hash immediately. Use the SDK’s `/server` entry point for Partner API quotes, intent reservation, confirmation, and order status.
 
-On Solana, replace `new ZebecCardSolanaService(cardService, partnerApiAdapter, options)` with `new ZebecCardSolanaService(cardService, { getProfile })`. `purchaseCard` now takes `{ intent }` and pays the backend-signed authorization. It no longer submits the order: confirm the intent through your Partner API client. The `SolanaPartnerApi` adapter and the quote, program and order lookup methods are removed. The companion SDK must be version 3.0.3 or later.
+On Solana, replace `new ZebecCardSolanaService(cardService, partnerApiAdapter, options)` with `new ZebecCardSolanaService(cardService, { getProfile })`. `purchaseCard` now takes `{ intent }` and pays the backend-signed authorization. Confirm the intent with `session.confirmOrder()` using the returned signature and purchase counter. The `SolanaPartnerApi` adapter and the quote, program and order lookup methods are removed. The companion SDK must be version 3.0.3 or later.
