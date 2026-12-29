@@ -4,8 +4,6 @@ const {
 	PartnerApi,
 	PartnerApiError,
 	PartnerSession,
-	isEvmOrderIntent,
-	isSolanaOrderIntent,
 } = require("@zebec-network/partners-card-sdk/server");
 
 const origin = "https://assigned-sandbox.example";
@@ -106,7 +104,7 @@ describe("Partner API server entry point", () => {
 			const path = "/partner/v1/orders/" + operation;
 			const cardId = operation === "reload" ? "card-id" : undefined;
 			const proof = { quoteId: "quote-id", signature: "wallet-proof" };
-			const payment = { txHash: "original-transaction", purchaseCounter: 42 };
+			const payment = { txHash: "original-transaction" };
 			await session.listPrograms(operation, "SOLANA");
 			await session.quoteOrder(operation, {
 				programId: "carbon-intl",
@@ -233,13 +231,15 @@ describe("Partner API server entry point", () => {
 		assert.ok(calls[0].signal instanceof AbortSignal);
 	});
 
-	it("identifies payable wallet intents by their rail and required quote fields", () => {
-		const evm = { status: "PENDING", feeAuthorization: { scheme: "EVM_CARD_V2_EIP712" } };
-		const solana = { status: "PENDING", feeAuthorization: { scheme: "SOLANA_CARD_V2_ED25519" } };
-		assert.equal(isEvmOrderIntent(evm), true);
-		assert.equal(isEvmOrderIntent({ ...evm, status: "COMPLETED" }), false);
-		assert.equal(isEvmOrderIntent(solana), false);
-		assert.equal(isSolanaOrderIntent(solana), false);
-		assert.equal(isSolanaOrderIntent({ ...solana, quote: { payment: { chain: "SOLANA" } } }), true);
+	it("exposes only the wallet runner and the server wrapper", () => {
+		assert.deepEqual(Object.keys(require("@zebec-network/partners-card-sdk")), [
+			"executeCardIntent",
+		]);
+		assert.deepEqual(Object.keys(require("@zebec-network/partners-card-sdk/server")).sort(), [
+			"PartnerApi",
+			"PartnerApiError",
+			"PartnerSession",
+		]);
+		assert.equal(PartnerSession.prototype.purchaseCard, undefined);
 	});
 });

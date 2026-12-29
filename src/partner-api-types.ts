@@ -128,7 +128,6 @@ export interface PartnerEvmAuthorization extends EvmFeeAuthorization {
 }
 
 export interface PartnerSolanaAuthorization extends SolanaFeeAuthorization {
-	scheme?: "SOLANA_CARD_V2_ED25519" | "SOLANA_CARD_INTENT_ED25519";
 	intentId: string;
 	feeQuoteId?: string;
 	paymentKind: "DIRECT" | "SWAP";
@@ -139,10 +138,8 @@ export interface PartnerSolanaAuthorization extends SolanaFeeAuthorization {
 	amountRaw?: string;
 	feeAmountRaw?: string;
 	minReturnAmountRaw?: string;
-	nextCardCounter?: string;
 	validUntil?: string;
 	signerPublicKey?: string;
-	messageLayout?: "CARD_V2" | "CARD_INTENT_V1";
 }
 
 export interface PartnerStellarAuthorization {
@@ -205,7 +202,6 @@ export interface PartnerOrderIntent {
 
 export interface PartnerPaymentEvidence {
 	txHash: string;
-	purchaseCounter?: number;
 	signature?: string;
 	blockHash?: string;
 	paymentId?: string;

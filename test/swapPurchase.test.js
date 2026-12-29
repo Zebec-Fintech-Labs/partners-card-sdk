@@ -1,14 +1,11 @@
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 const { ethers } = require("ethers");
-const {
-	ZebecCardEvmService,
-	ZEBEC_CARD_ADDRESS,
-	USDC_ADDRESS,
-	ZebecCard__factory,
-	ERC20__factory,
-	fromPartnerSwapParams,
-} = require("../dist");
+const { ZebecCardEvmService } = require("../dist/services");
+const { ZEBEC_CARD_ADDRESS, USDC_ADDRESS } = require("../dist/constants");
+const { ZebecCard__factory, ERC20__factory } = require("../dist/artifacts");
+const { fromPartnerSwapParams } = require("../dist/services");
+const { executeCardIntent } = require("@zebec-network/partners-card-sdk");
 const { intentIdBytes, signCardIntent } = require("./helpers/evmIntent");
 
 describe("EVM unified card intents", () => {
@@ -43,7 +40,10 @@ describe("EVM unified card intents", () => {
 				paused: false,
 			}),
 			cardIntentPurchases: async () => ({ amount: 0n, purchasedAt }),
-			executeCardIntent: async (...args) => calls.push(["execute", ...args]),
+			executeCardIntent: async (...args) => {
+				calls.push(["execute", ...args]);
+				return { hash: ethers.id("card") };
+			},
 		});
 		ERC20__factory.connect = () => ({
 			balanceOf: async () => 10n ** 22n,
@@ -136,20 +136,20 @@ describe("EVM unified card intents", () => {
 					return route;
 				},
 			});
-			await cards.purchaseCard(input);
+			await cards.executeIntent(input);
 			assert.equal(resolved, swap ? 1 : 0);
 			assert.equal(calls[1][0], "execute");
 		});
 
 	it("does not require a profile, legacy config, nonce or admin read", async () => {
-		await service.purchaseCard(await purchase(false));
+		await service.executeIntent(await purchase(false));
 		assert.equal(calls[1][0], "execute");
 	});
 
 	it("rejects an unavailable resolved route before approval", async () => {
 		const { route, ...input } = await purchase(true);
 		const cards = new ZebecCardEvmService(signer, { resolveSwapRoute: async () => undefined });
-		await assert.rejects(cards.purchaseCard(input), /Swap route unavailable/);
+		await assert.rejects(cards.executeIntent(input), /Swap route unavailable/);
 		assert.deepEqual(calls, []);
 	});
 
@@ -170,11 +170,47 @@ describe("EVM unified card intents", () => {
 			};
 		};
 		try {
-			await assert.rejects(service.purchaseCard({ ...input, wrapNative: true }), /expired/);
+			await assert.rejects(service.executeIntent({ ...input, wrapNative: true }), /expired/);
 			assert.deepEqual(calls, [["wrap"]]);
 		} finally {
 			Date.now = now;
 		}
+	});
+	it("pays on Base Sepolia only through the partner's pinned proxy", async () => {
+		chainId = 84532;
+		usdc = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
+		proxy = executor;
+		const order = await purchase(false);
+		assert.equal(USDC_ADDRESS[chainId], usdc);
+		await assert.rejects(service.executeIntent(order), /Base Sepolia/);
+		await assert.rejects(
+			new ZebecCardEvmService(signer, { baseSepoliaCardAddress: token }).executeIntent(order),
+			/proxy/,
+		);
+		assert.deepEqual(calls, []);
+		order.intent.expiresAt = new Date(Date.now() + 60000).toISOString();
+		order.intent.quote = {
+			tokenAmountAtomic: order.intent.feeAuthorization.amountRaw,
+			payment: {
+				method: "fee-authorization",
+				chain: "BASE",
+				network: "TESTNET",
+				tokenAddress: usdc,
+			},
+		};
+		await executeCardIntent({
+			chain: "evm",
+			wallet: signer,
+			intent: order.intent,
+			baseSepoliaCardAddress: proxy,
+		});
+		assert.deepEqual(calls[0], [
+			"approve",
+			proxy,
+			BigInt(order.intent.feeAuthorization.amountRaw),
+			{ chainId },
+		]);
+		assert.equal(calls[1][0], "execute");
 	});
 	function bscTestnet(runtime) {
 		chainId = 97;
@@ -189,7 +225,7 @@ describe("EVM unified card intents", () => {
 	}
 	it("blocks a BSC testnet implementation without the unified selector", async () => {
 		bscTestnet("0x6000");
-		await assert.rejects(service.purchaseCard(await purchase(false)), /unified card intent/);
+		await assert.rejects(service.executeIntent(await purchase(false)), /unified card intent/);
 		assert.deepEqual(calls, []);
 	});
 	for (const swap of [false, true])
@@ -199,7 +235,7 @@ describe("EVM unified card intents", () => {
 				const selector =
 					ZebecCard__factory.createInterface().getFunction("executeCardIntent").selector;
 				bscTestnet(`0x63${selector.slice(2)}14`);
-				await service.purchaseCard(await purchase(swap));
+				await service.executeIntent(await purchase(swap));
 				assert.equal(calls[1][0], "execute");
 			},
 		);
@@ -209,7 +245,7 @@ describe("EVM unified card intents", () => {
 			"encodes the unified " + (swap ? "swap" : "direct") + " call with exact signed terms",
 			async () => {
 				const params = await purchase(swap);
-				await service.purchaseCard(params);
+				await service.executeIntent(params);
 				const auth = params.intent.feeAuthorization;
 				assert.deepEqual(calls[0], ["approve", proxy, BigInt(auth.amountRaw), { chainId }]);
 				const [method, callParams, signature, overrides] = calls[1];
@@ -231,7 +267,50 @@ describe("EVM unified card intents", () => {
 		);
 	}
 
+	it("submits only the wallet transaction and returns the card hash", async () => {
+		const { intent } = await purchase(false);
+		intent.expiresAt = new Date(Date.now() + 60000).toISOString();
+		intent.quote = {
+			tokenAmountAtomic: intent.feeAuthorization.amountRaw,
+			payment: {
+				chain: "ETHEREUM",
+				network: "TESTNET",
+				method: "fee-authorization",
+				tokenAddress: usdc,
+			},
+		};
+		const input = { chain: "evm", wallet: signer, intent };
+		await assert.rejects(
+			executeCardIntent({
+				...input,
+				intent: { ...intent, quote: { ...intent.quote, tokenAmountAtomic: "1" } },
+			}),
+			/differs/,
+		);
+		for (const patch of [
+			{ txHash: "paid" },
+			{ orderId: "done" },
+			{ expiresAt: "invalid" },
+			{ status: "COMPLETED" },
+		]) {
+			await assert.rejects(
+				executeCardIntent({ ...input, intent: { ...intent, ...patch } }),
+				/unpaid/,
+			);
+		}
+		await assert.rejects(executeCardIntent({ ...input, chain: "solana" }), /Wallet chain/);
+		assert.deepEqual(calls, []);
+		assert.deepEqual(await executeCardIntent(input), { txHash: ethers.id("card") });
+		assert.deepEqual(
+			calls.map((x) => x[0]),
+			["approve", "execute"],
+		);
+	});
+
 	for (const [name, alter] of [
+		["an old scheme", (p) => (p.intent.feeAuthorization.scheme = "EVM_CARD_V2_EIP712")],
+		["a counter-era layout", (p) => (p.intent.feeAuthorization.messageLayout = "SWAP_AND_BUY_V2")],
+		["an unversioned authorization", (p) => delete p.intent.feeAuthorization.messageLayout],
 		[
 			"unsupported network",
 			() => {
@@ -263,7 +342,7 @@ describe("EVM unified card intents", () => {
 		it("rejects " + name + " before wallet writes", async () => {
 			const params = await purchase(true);
 			alter(params);
-			await assert.rejects(service.purchaseCard(params));
+			await assert.rejects(service.executeIntent(params));
 			assert.deepEqual(calls, []);
 		});
 });

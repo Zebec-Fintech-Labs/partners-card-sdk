@@ -5,14 +5,10 @@ export enum SupportedEvmChain {
 	Mainnet = 1,
 	Sepolia = 11155111,
 	Base = 8453,
+	BaseSepolia = 84532,
 	Bsc = 56,
 	BscTestnet = 97,
 	Polygon = 137,
-}
-
-export enum BittensorChain {
-	Mainnet = 558,
-	Testnet = 559,
 }
 
 export function parseSupportedChain(chainId: number) {
@@ -21,6 +17,8 @@ export function parseSupportedChain(chainId: number) {
 			return SupportedEvmChain.Mainnet;
 		case 11155111:
 			return SupportedEvmChain.Sepolia;
+		case 84532:
+			return SupportedEvmChain.BaseSepolia;
 		case 8453:
 			return SupportedEvmChain.Base;
 		case 56:
@@ -34,4 +32,8 @@ export function parseSupportedChain(chainId: number) {
 	}
 }
 
-export const TESTNET_CHAINIDS = [SupportedEvmChain.Sepolia, SupportedEvmChain.BscTestnet];
+export const TESTNET_CHAINIDS = [
+	SupportedEvmChain.Sepolia,
+	SupportedEvmChain.BscTestnet,
+	SupportedEvmChain.BaseSepolia,
+];

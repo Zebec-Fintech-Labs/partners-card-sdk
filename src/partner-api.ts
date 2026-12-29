@@ -1,5 +1,4 @@
-import { runPurchase, type PartnerPurchase, type PartnerPurchaseResult } from "./purchase";
-import { OrderService } from "./orderService";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { PartnerTransport, prefix, type PartnerTransportOptions } from "./partner-transport";
 
 import type {
@@ -9,12 +8,13 @@ import type {
 	PartnerCheckoutReconciliation,
 	PartnerFundingProgram,
 	PartnerOrderConfirmation,
+	PartnerWalletProof,
+	PartnerPaymentEvidence,
 	PartnerOrderIntent,
 	PartnerOrderOperation,
 	PartnerOrderStatus,
 	PartnerOtpDelivery,
 	PartnerOtpSession,
-	PartnerPaymentEvidence,
 	PartnerProfile,
 	PartnerProfileInput,
 	PartnerQuote,
@@ -22,16 +22,8 @@ import type {
 	PartnerToken,
 	PartnerTransactionQuery,
 	PartnerTransactions,
-	PartnerWalletProof,
 } from "./partner-api-types";
 
-export { isEvmOrderIntent, isSolanaOrderIntent, PaymentSaveError } from "./purchase";
-export type { PartnerPurchase, PartnerPurchaseResult, PurchaseJournal } from "./purchase";
-export {
-	OrderService,
-	type OrderServiceConfig,
-	type OrderServiceRequestOptions,
-} from "./orderService";
 export { PartnerApiError, type PartnerTransportOptions } from "./partner-transport";
 
 export type * from "./partner-api-types";
@@ -72,10 +64,16 @@ function withQuery(path: string, query: Record<string, string | number | undefin
 
 /** Server-side Partner API client for operations signed with partner credentials. */
 export class PartnerApi {
-	readonly #service: OrderService;
+	readonly #transport: PartnerTransport;
+	readonly #keyId: string;
+	readonly #secret: string;
 
-	constructor({ origin, ...options }: PartnerApiOptions) {
-		this.#service = new OrderService({ ...options, baseUrl: origin });
+	constructor({ keyId, secret, ...options }: PartnerApiOptions) {
+		if (!keyId?.trim() || !secret?.trim())
+			throw new TypeError("Partner key ID and secret are required");
+		this.#keyId = keyId;
+		this.#secret = secret;
+		this.#transport = new PartnerTransport(options);
 	}
 
 	getRegistrationStatus(email: string): Promise<{ registered: boolean }> {
@@ -92,9 +90,9 @@ export class PartnerApi {
 
 	withSession(accessToken: string): PartnerSession {
 		return new PartnerSession({
-			origin: this.#service.transport.origin,
-			timeoutMs: this.#service.transport.timeoutMs,
-			fetch: this.#service.transport.fetch,
+			origin: this.#transport.origin,
+			timeoutMs: this.#transport.timeoutMs,
+			fetch: this.#transport.fetch,
 			accessToken,
 		});
 	}
@@ -123,8 +121,26 @@ export class PartnerApi {
 		});
 	}
 
-	#signedPost<Response>(path: string, payload?: object): Promise<Response> {
-		return this.#service.signedPost<Response>(prefix + path, payload, false);
+	#signedPost<Response>(endpoint: string, payload?: object): Promise<Response> {
+		const path = prefix + endpoint;
+		const body = JSON.stringify(payload);
+		const timestamp = String(Date.now());
+		const bodyHash = createHash("sha256")
+			.update(body ?? "", "utf8")
+			.digest("hex");
+		const message = [timestamp, "POST", path, bodyHash].join("\n");
+		const signature = createHmac("sha256", this.#secret).update(message, "utf8").digest("hex");
+		return this.#transport.request<Response>(
+			"POST",
+			path,
+			{
+				"X-Partner-Key": this.#keyId,
+				"X-Timestamp": timestamp,
+				"X-Nonce": randomUUID(),
+				"X-Signature": signature,
+			},
+			body,
+		);
 	}
 }
 
@@ -177,11 +193,6 @@ export class PartnerSession {
 		sourceChain: string,
 	): Promise<{ programs: PartnerFundingProgram[] }> {
 		return this.#request("GET", withQuery(`${ordersPath(operation)}/programs`, { sourceChain }));
-	}
-
-	/** Quote, reserve, pay once and submit confirmation. Poll the returned order ID for fulfillment. */
-	purchaseCard(input: PartnerPurchase): Promise<PartnerPurchaseResult> {
-		return runPurchase(this, input);
 	}
 
 	quoteOrder<Operation extends PartnerOrderOperation>(

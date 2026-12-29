@@ -9,7 +9,7 @@ const {
 	TransactionMessage,
 	VersionedTransaction,
 } = require("@solana/web3.js");
-const { ZEBEC_INSTANT_CARD_IDL } = require("../../dist");
+const { ZEBEC_INSTANT_CARD_IDL } = require("../../dist/artifacts");
 
 const CARD_PROGRAM_ID = new PublicKey(ZEBEC_INSTANT_CARD_IDL.address);
 const CONFIG_PROGRAM_ID = new PublicKey("zCNFkvPNsC72zcFZQ6R2ogGpN8BPE124y4bAJhCD2QC");

@@ -53,7 +53,6 @@ export class PartnerTransport {
 		path: string,
 		headers: Record<string, string>,
 		body?: string,
-		allowEmpty = false,
 	): Promise<Response> {
 		const url = new URL(path, this.origin);
 		if (url.origin !== this.origin)
@@ -78,14 +77,6 @@ export class PartnerTransport {
 				response.headers.get("retry-after"),
 				payload,
 			);
-		}
-		if (allowEmpty) {
-			const text = await response.text();
-			try {
-				return JSON.parse(text);
-			} catch {
-				return undefined as Response;
-			}
 		}
 		return (await response.json()) as Response;
 	}

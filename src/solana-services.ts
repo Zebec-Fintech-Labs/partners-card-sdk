@@ -10,7 +10,8 @@ import {
 	TransactionMessage,
 	VersionedTransaction,
 } from "@solana/web3.js";
-import crypto from "crypto";
+import { getBytes, sha256 } from "ethers";
+import { Buffer } from "buffer";
 
 import { ZEBEC_INSTANT_CARD_IDL } from "./artifacts/index.js";
 import type { ZebecInstantCard } from "./artifacts/index.js";
@@ -30,7 +31,9 @@ export interface AnchorWallet {
 
 /** Solana fields consumed from a pending Partner API order intent. */
 export interface SolanaFeeAuthorization {
-	intentId?: string;
+	scheme: "SOLANA_CARD_INTENT_ED25519";
+	messageLayout: "CARD_INTENT_V1";
+	intentId: string;
 	signatureData: { messageBase64: string; signatureBase64: string };
 	paymentKind?: string;
 	/** Backend-built Jupiter transaction. The signature covers its exact swap instruction. */
@@ -100,12 +103,14 @@ export class ZebecCardSolanaService {
 	 * Resolves once the payment is finalized. A rejection after wallet approval is ambiguous:
 	 * check the chain before paying again.
 	 */
-	async purchaseCard({ intent }: SolanaCardPurchase): Promise<{ signature: string }> {
+	async executeIntent({ intent }: SolanaCardPurchase): Promise<{ signature: string }> {
 		const auth = intent.feeAuthorization;
 		if (
 			intent.status !== "PENDING" ||
 			!auth?.signatureData ||
-			(auth.intentId !== undefined && auth.intentId !== intent.intentId)
+			auth.scheme !== "SOLANA_CARD_INTENT_ED25519" ||
+			auth.messageLayout !== "CARD_INTENT_V1" ||
+			auth.intentId !== intent.intentId
 		)
 			throw new Error("Expected a pending intent with its Solana fee authorization");
 		const quote = intent.quote;
@@ -164,7 +169,7 @@ export class ZebecCardSolanaService {
 			if (amount <= feeAmount) throw new Error("Invalid payment amount");
 			const amountBytes = Buffer.alloc(8);
 			amountBytes.writeBigUInt64LE(amount);
-			dataHash = crypto.createHash("sha256").update(usdc.toBuffer()).update(amountBytes).digest();
+			dataHash = Buffer.from(getBytes(sha256(Buffer.concat([usdc.toBuffer(), amountBytes]))));
 		} else {
 			const route = auth.quoteResponse;
 			if (!auth.swapTransactionBase64 || !route) throw new SwapQuoteUnavailableError();
@@ -176,7 +181,7 @@ export class ZebecCardSolanaService {
 			)
 				throw new Error("Swap route does not match the quoted tokens or amount");
 			swap = await this.readSwapTransaction(auth.swapTransactionBase64, user);
-			dataHash = crypto.createHash("sha256").update(swap.data).digest();
+			dataHash = Buffer.from(getBytes(sha256(swap.data)));
 		}
 		if (!message.subarray(32, 64).equals(dataHash))
 			throw new Error("Fee authorization does not match the payment instruction");

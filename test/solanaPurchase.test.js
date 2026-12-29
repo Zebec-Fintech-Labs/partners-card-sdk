@@ -4,7 +4,8 @@ const { AnchorProvider, Program } = require("@coral-xyz/anchor");
 const { getAssociatedTokenAddressSync } = require("@solana/spl-token");
 const { ComputeBudgetProgram, Ed25519Program, Keypair } = require("@solana/web3.js");
 const { ethers } = require("ethers");
-const { ZEBEC_INSTANT_CARD_IDL, ZebecCardSolanaService } = require("../dist");
+const { ZEBEC_INSTANT_CARD_IDL } = require("../dist/artifacts");
+const { ZebecCardSolanaService } = require("../dist/solana-services");
 const {
 	CARD_PROGRAM_ID,
 	JUPITER_PROGRAM_ID,
@@ -32,6 +33,8 @@ describe("Solana unified card intents", () => {
 		intent.quote.payment.tokenAddress = sourceMint.toBase58();
 		intent.quote.tokenAmountAtomic = "1000000000";
 		intent.feeAuthorization = {
+			scheme: "SOLANA_CARD_INTENT_ED25519",
+			messageLayout: "CARD_INTENT_V1",
 			intentId: intent.intentId,
 			paymentKind: "SWAP",
 			signatureData: authorize({
@@ -98,6 +101,8 @@ describe("Solana unified card intents", () => {
 			},
 		};
 		intent.feeAuthorization = {
+			scheme: "SOLANA_CARD_INTENT_ED25519",
+			messageLayout: "CARD_INTENT_V1",
 			intentId: intent.intentId,
 			paymentKind: "DIRECT",
 			signatureData: authorize({
@@ -108,15 +113,43 @@ describe("Solana unified card intents", () => {
 		};
 	});
 
+	it("executes an API intent with the user's Solana wallet and returns its signature", async () => {
+		const { executeCardIntent } = require("@zebec-network/partners-card-sdk");
+		const { accountInfo, encodeConfig } = require("./helpers/solanaIntent");
+		const data = await encodeConfig(config);
+		provider.connection.getGenesisHash = async () => "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
+		provider.connection.getAccountInfoAndContext = async () => ({
+			context: { slot: 1 },
+			value: accountInfo(data),
+		});
+		const original = AnchorProvider.prototype.sendAndConfirm;
+		try {
+			AnchorProvider.prototype.sendAndConfirm = provider.sendAndConfirm;
+			intent.expiresAt = new Date(Date.now() + 60000).toISOString();
+			intent.quote.payment.method = "fee-authorization";
+			const result = await executeCardIntent({
+				intent,
+				chain: "solana",
+				network: "devnet",
+				connection: provider.connection,
+				wallet: provider.wallet,
+			});
+			assert.equal(result.txHash, ethers.encodeBase58(sent.signatures[0]));
+			assert.equal(broadcasts, 1);
+		} finally {
+			AnchorProvider.prototype.sendAndConfirm = original;
+		}
+	});
+
 	it("accepts a mainnet quote on mainnet", async () => {
 		service = new ZebecCardSolanaService(provider, "mainnet-beta", program);
 		intent.quote.payment.network = "MAINNET";
-		await service.purchaseCard({ intent });
+		await service.executeIntent({ intent });
 		assert.equal(broadcasts, 1);
 	});
 
 	it("executes a direct USDC intent with the signed terms", async () => {
-		const result = await service.purchaseCard({ intent });
+		const result = await service.executeIntent({ intent });
 		assert.equal(result.signature, ethers.encodeBase58(sent.signatures[0]));
 		const instructions = decompile(sent);
 		assert.equal(instructions.length, 2);
@@ -162,7 +195,7 @@ describe("Solana unified card intents", () => {
 			assert.ok(after[0].data.equals(swap.cleanup.data));
 			return true;
 		});
-		await service.purchaseCard({ intent });
+		await service.executeIntent({ intent });
 		const instructions = decompile(sent, [swap.lookupTable]);
 		assert.ok(instructions[0].programId.equals(ComputeBudgetProgram.programId));
 		assert.ok(instructions[1].data.equals(swap.setup.data));
@@ -206,6 +239,13 @@ describe("Solana unified card intents", () => {
 	});
 
 	for (const [name, alter, error] of [
+		["an old scheme", () => (intent.feeAuthorization.scheme = "SOLANA_CARD_V2_ED25519"), /pending/],
+		[
+			"a counter-based layout",
+			() => (intent.feeAuthorization.messageLayout = "CARD_V2"),
+			/pending/,
+		],
+		["an unversioned authorization", () => delete intent.feeAuthorization.messageLayout, /pending/],
 		["a non-pending intent", () => (intent.status = "COMPLETED"), /pending intent/],
 		[
 			"another intent's authorization",
@@ -338,7 +378,7 @@ describe("Solana unified card intents", () => {
 	])
 		it("rejects " + name + " before wallet approval", async () => {
 			alter();
-			await assert.rejects(service.purchaseCard({ intent }), error);
+			await assert.rejects(service.executeIntent({ intent }), error);
 			assert.equal(broadcasts, 0);
 		});
 });

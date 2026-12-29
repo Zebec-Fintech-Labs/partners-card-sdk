@@ -2,12 +2,12 @@ import { ethers } from "ethers";
 
 import { ERC20__factory, ZebecCard__factory } from "./artifacts/typechain-types/index.js";
 import { parseSupportedChain, SupportedEvmChain } from "./chains.js";
-import { ZEBEC_CARD_ADDRESS } from "./constants.js";
+import { USDC_ADDRESS, ZEBEC_CARD_ADDRESS } from "./constants.js";
 
 /** EVM fields consumed from a pending Partner API order intent. Amounts are base units. */
 export interface EvmFeeAuthorization {
-	scheme: "EVM_CARD_V2_EIP712" | "EVM_CARD_INTENT_EIP712";
-	messageLayout: "DIRECT_PAYMENT_V2" | "SWAP_AND_BUY_V2" | "CARD_INTENT_V1";
+	scheme: "EVM_CARD_INTENT_EIP712";
+	messageLayout: "CARD_INTENT_V1";
 	intentId: string;
 	chainId: string;
 	contractAddress: string;
@@ -18,8 +18,6 @@ export interface EvmFeeAuthorization {
 	feeAmountRaw: string;
 	minReturnAmountRaw?: string;
 	paymentKind?: string;
-	/** Legacy field. Unified intents use the intent ID for replay protection. */
-	nonce?: string;
 	signatureData: { validUntil: string; signature: string };
 }
 
@@ -62,6 +60,8 @@ export function fromPartnerSwapParams(
 }
 
 export interface EvmCardServiceOptions {
+	/** Pin independently of the authorization, never copy from the quote. */
+	baseSepoliaCardAddress?: string;
 	resolveSwapRoute?(request: {
 		intentId: string;
 		chainId: number;
@@ -142,7 +142,7 @@ export class ZebecCardEvmService {
 	) {}
 
 	/** Returns the submitted transaction immediately so the intent can be recovered by hash. */
-	async purchaseCard({
+	async executeIntent({
 		intent,
 		route: suppliedRoute,
 		wrapNative,
@@ -152,14 +152,25 @@ export class ZebecCardEvmService {
 		if (
 			intent.status !== "PENDING" ||
 			!auth ||
-			!["EVM_CARD_V2_EIP712", "EVM_CARD_INTENT_EIP712"].includes(auth.scheme) ||
+			auth.scheme !== "EVM_CARD_INTENT_EIP712" ||
+			auth.messageLayout !== "CARD_INTENT_V1" ||
 			auth.intentId !== intent.intentId
 		)
 			throw new Error("Expected a pending intent with its EVM fee authorization");
 		if (!this.signer.provider) throw new Error("A connected wallet is required");
 		const network = await this.signer.provider.getNetwork();
 		const chainId = parseSupportedChain(Number(network.chainId));
-		const proxy = ZEBEC_CARD_ADDRESS[chainId];
+		const configured =
+			chainId === SupportedEvmChain.BaseSepolia
+				? this.options.baseSepoliaCardAddress
+				: ZEBEC_CARD_ADDRESS[chainId];
+		if (
+			!configured ||
+			!ethers.isAddress(configured) ||
+			ethers.getAddress(configured) === ethers.ZeroAddress
+		)
+			throw new Error("Configure a trusted Base Sepolia card proxy before payment");
+		const proxy = ethers.getAddress(configured);
 		const buyer = ethers.getAddress(await this.signer.getAddress());
 		if (
 			BigInt(auth.chainId) !== network.chainId ||
@@ -179,7 +190,10 @@ export class ZebecCardEvmService {
 			card.cardIntentPurchases(buyer, intentId),
 		]);
 		const usdc = ethers.getAddress(config.usdcAddress);
-		if (ethers.getAddress(auth.usdcAddress) !== usdc)
+		if (
+			(chainId === SupportedEvmChain.BaseSepolia && usdc !== USDC_ADDRESS[chainId]) ||
+			ethers.getAddress(auth.usdcAddress) !== usdc
+		)
 			throw new Error("Settlement token has changed");
 		if (!config.feeSigner || ethers.getAddress(config.feeSigner) === ethers.ZeroAddress)
 			throw new Error("Card intent fee signer is not configured");
@@ -193,11 +207,7 @@ export class ZebecCardEvmService {
 		assertFresh(validUntil);
 		const isSwap = tokenAddress !== usdc;
 		const expectedKind = isSwap ? "SWAP" : "DIRECT";
-		if (
-			(auth.paymentKind && auth.paymentKind.toUpperCase() !== expectedKind) ||
-			(auth.messageLayout === "DIRECT_PAYMENT_V2" && isSwap) ||
-			(auth.messageLayout === "SWAP_AND_BUY_V2" && !isSwap)
-		)
+		if (auth.paymentKind && auth.paymentKind.toUpperCase() !== expectedKind)
 			throw new Error("Payment authorization does not match the quoted payment token");
 		if (amount <= 0n || feeAmount < 0n || swapValueWei < 0n || (!isSwap && swapValueWei !== 0n))
 			throw new Error("Invalid payment amount");

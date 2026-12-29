@@ -1,7 +1,7 @@
 {
 	"name": "@zebec-network/partners-card-sdk",
 	"version": "2.0.0",
-	"description": "Partner API client and wallet SDK for Zebec card issuance and reloads",
+	"description": "Zebec Partner API wrapper and standalone EVM and Solana card intent execution",
 	"main": "dist/index.js",
 	"types": "dist/index.d.ts",
 	"exports": {
@@ -13,10 +13,7 @@
 			"types": "./dist/partner-api.d.ts",
 			"default": "./dist/partner-api.js"
 		},
-		"./package.json": "./package.json",
-		"./dist/*.js": "./dist/*.js",
-		"./dist/*.json": "./dist/*.json",
-		"./dist/*": "./dist/*.js"
+		"./package.json": "./package.json"
 	},
 	"typesVersions": {
 		"*": { "server": ["dist/partner-api.d.ts"] }
@@ -34,8 +31,6 @@
 		"test:unit": "npm run build && mocha -t 1000000 \"test/**/*.test.js\"",
 		"test:e2e:evm": "npm run build && mocha -t 600000 test/evmService.integration.js",
 		"test:e2e:solana": "npm run build && mocha -t 1200000 test/solanaService.integration.js",
-		"test:e2e:session:evm": "npm run build && mocha -t 600000 test/evmService.session.integration.js",
-		"test:e2e:session:solana": "npm run build && mocha -t 1200000 test/solanaService.session.integration.js",
 		"gen:typechain": "typechain --target ethers-v6 --out-dir \"src/artifacts/typechain-types\" \"src/artifacts/abi/*.json\"",
 		"prepack": "npm run build"
 	},
@@ -57,6 +52,7 @@
 		"@coral-xyz/anchor": "^0.31.1",
 		"@solana/spl-token": "^0.4.14",
 		"@solana/web3.js": "^1.98.2",
+		"buffer": "^6.0.3",
 		"ethers": "^6.17.0"
 	},
 	"repository": {
