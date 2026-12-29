@@ -420,6 +420,9 @@ async function issueOrReload({ session, token, chain, config }) {
 }
 
 module.exports = {
+	checkpointIdentity,
+	readCheckpoint,
+	writeCheckpoint,
 	signIn,
 	env,
 	issueOrReload,

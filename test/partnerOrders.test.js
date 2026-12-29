@@ -138,3 +138,53 @@ describe("Partner integration order checkpoints", () => {
 		assert.equal(next.payments(), 1);
 	});
 });
+
+describe("Card client sandbox recovery", () => {
+	const { FileOrderStore, issueOrReload } = require("./helpers/cardClientOrders");
+	const account = { id: "eip155:11155111", address: "wallet" };
+	const token = session("sandbox-client");
+	const store = new FileOrderStore(token, baseUrl, account);
+
+	it("isolates client attempts by customer, partner and network across token rotation", () => {
+		const file = (credential, wallet = account) =>
+			new FileOrderStore(credential, baseUrl, wallet).file;
+		assert.equal(file(session("sandbox-client", "partner", 2)), store.file);
+		assert.notEqual(file(session("another")), store.file);
+		assert.notEqual(file(session("sandbox-client", "another")), store.file);
+		assert.notEqual(file(token, { ...account, id: "solana:devnet" }), store.file);
+	});
+
+	it("stops after confirming a recovered payment without starting a new order", async () => {
+		const originalFetch = globalThis.fetch;
+		const id = "test-recovery";
+		const requests = [];
+		const payer = {
+			getAccount: async () => account,
+			waitForPayment: async () => "confirmed",
+		};
+		assert.equal(fs.existsSync(store.file), false);
+		try {
+			await store.set(id, {
+				id,
+				origin: baseUrl,
+				account: account.id,
+				address: account.address,
+				operation: "create",
+				programId,
+				intentId: "saved",
+				payment: { txHash: "tx" },
+			});
+			globalThis.fetch = async (url, options) => {
+				requests.push(url.pathname);
+				assert.deepEqual(JSON.parse(options.body), { txHash: "tx" });
+				return Response.json({ orderId: "order", statusUrl: "/partner/v1/order-status/order" });
+			};
+			await issueOrReload({ config: { ...config, accessToken: token }, payer });
+			assert.deepEqual(requests, [root + "/saved/confirm"]);
+			assert.deepEqual(await store.list(), []);
+		} finally {
+			globalThis.fetch = originalFetch;
+			fs.rmSync(store.file, { force: true });
+		}
+	});
+});

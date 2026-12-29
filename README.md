@@ -6,7 +6,7 @@ Issue a Silver or Carbon card, reload an existing Carbon card, and show the cust
 
 > This guide covers the **2.0.0 preview** in this repository. Build the preview from source below. The examples use TypeScript and Node.js 22. The 1.x package has a different API.
 
-[Install](#install) · [First purchase](#first-purchase) · [Sign in](#sign-in-and-complete-the-profile) · [Choose funding](#choose-a-card-and-funding-token) · [Buy or reload](#buy-or-reload-a-card) · [Browser wallet](#connect-a-browser-wallet) · [Solana](#pay-on-solana) · [Storage](#save-progress-before-moving-funds) · [Status](#track-fulfillment-and-display-cards) · [Recovery](#recover-an-interrupted-purchase) · [Checkout](#aleo-checkout) · [Sandbox](#test-in-the-sandbox)
+[Install](#install) · [First purchase](#first-purchase) · [ZebecCardClient](#create-and-reload-with-zebeccardclient) · [Sign in](#sign-in-and-complete-the-profile) · [Choose funding](#choose-a-card-and-funding-token) · [Buy or reload](#buy-or-reload-a-card) · [Browser wallet](#connect-a-browser-wallet) · [Solana](#pay-on-solana) · [Storage](#save-progress-before-moving-funds) · [Status](#track-fulfillment-and-display-cards) · [Recovery](#recover-an-interrupted-purchase) · [Checkout](#aleo-checkout) · [Sandbox](#test-in-the-sandbox)
 
 ## Choose where signing happens
 
@@ -75,7 +75,7 @@ For TypeScript, use 5.4 or later, target ES2022 or newer and use module resoluti
 | Import from `@zebec-network/partners-card-sdk` | Use |
 | --- | --- |
 | `/server` | Node.js only. `PartnerApi`, `PartnerSession`, purchase orchestration, errors and types |
-| Package root | EVM and Solana wallet services in Node.js |
+| Package root | `PartnerAuth`, `PartnerApiClient`, `ZebecCardClient`, payers and wallet services in Node.js |
 | `/dist/services` | EVM wallet service for browser bundlers. Avoids loading the root's Node crypto utilities and Solana code |
 
 Ask Zebec for your assigned sandbox HTTPS origin, partner key ID, secret and enabled programs, chains and operations. Issuance, reload and checkout can have different permissions. Set these variables on the server through your secret manager or local development environment.
@@ -87,6 +87,103 @@ PARTNER_SECRET=<partner secret>
 ```
 
 The variable names here belong to your application. Load them into `process.env` before importing the server module. Use the origin alone. The SDK adds `/partner/v1` and signs partner requests. Configure a trusted RPC for the corresponding network. Keep sandbox credentials, wallet funds, request records and RPCs separate from production.
+
+## Create and reload with ZebecCardClient
+
+Use `ZebecCardClient` when you want the SDK to discover the wallet network, manage unfinished orders in an `OrderStore` and resume confirmation after a restart. The [session API](#first-purchase) gives you separate journal callbacks and accepts your own wallet service. **Choose one flow per order.** Both flows request a quote, get approval, reserve an intent, pay and confirm. A second purchase call can create a second order.
+
+### Sign in and choose a payer
+
+Keep `PartnerAuth` on the server. Call `sendOtp(email)` first, then `verifyOtp(email, code)` when the customer supplies the code. If you already use [PartnerApi](#sign-in-and-complete-the-profile), reuse its delegated token. `PartnerApiClient` takes the assigned origin as `baseUrl` and accepts a token or a callback returning the current token for this customer.
+
+**Server · `cardClient.ts`**
+
+```ts
+import {
+  PartnerAuth, PartnerApiClient, ZebecCardClient, evmPayer,
+  type PartnerAuthConfig, type OrderStore, type PartnerOrderQuote,
+} from "@zebec-network/partners-card-sdk";
+import type { Signer } from "ethers";
+
+export function createLogin(config: PartnerAuthConfig) {
+  return new PartnerAuth(config);
+}
+
+export function createEvmClient(
+  baseUrl: string,
+  accessToken: () => Promise<string>,
+  signer: Signer,
+  store: OrderStore,
+) {
+  return new ZebecCardClient({
+    api: new PartnerApiClient({ baseUrl, accessToken }),
+    payer: evmPayer(signer),
+    store,
+  });
+}
+
+export async function placeCardOrder(
+  cards: ZebecCardClient,
+  target: { programId: string } | { cardId: string },
+  sourceToken: string,
+  sourceAmount: string,
+  review: (quote: PartnerOrderQuote) => Promise<boolean>,
+) {
+  const payment = {
+    sourceToken, sourceAmount,
+    async onQuote(quote: PartnerOrderQuote) {
+      if (!(await review(quote))) throw new Error("Quote declined");
+    },
+  };
+  return "cardId" in target
+    ? cards.reloadCard({ ...payment, cardId: target.cardId })
+    : cards.createCard({ ...payment, programId: target.programId });
+}
+```
+
+1. For issuance, complete the profile with `api.getProfile()` and `api.updateProfile(fields)` on the delegated client. `ProfileIncompleteError` identifies missing fields. For reload, select a card with `capabilities.canReload` from `api.getCards()`.
+2. Call `cards.getPrograms("create")` or `cards.getPrograms("reload")`. Match the reload program and currency. Use the selected token’s `sourceTokenMint` as `sourceToken` and a decimal string such as `"50"` as `sourceAmount`. For [EVM swaps](#evm-swaps-and-contract-calls), pass `{ resolveSwapRoute }` to `evmPayer` as the second argument.
+3. Call `placeCardOrder` once. Display the quote before approving. Save the returned order, then call `await cards.waitForOrder(order)` to wait for issuer fulfillment. If polling times out, resume polling the saved order.
+
+### Use a Solana payer
+
+After [installing the companion SDK](#pay-on-solana), supply the tracked wallet to `createAnchorProvider` so the client can record the signature before broadcast. Pass this payer in place of `evmPayer(signer)` above.
+
+**Server · `solanaPayer.ts`**
+
+```ts
+import { solanaPayer, type SolanaPayerWallet } from "@zebec-network/partners-card-sdk";
+import { createAnchorProvider, ZebecCardV2Service } from "@zebec-network/zebec-card-v2-sdk";
+import type { Connection, PublicKey } from "@solana/web3.js";
+
+export function createSolanaPayer(
+  connection: Connection,
+  wallet: SolanaPayerWallet<PublicKey>,
+  network: "devnet" | "mainnet-beta",
+) {
+  return solanaPayer({
+    connection, wallet,
+    createCardService: tracked => ZebecCardV2Service.create(
+      createAnchorProvider(connection, tracked, { commitment: "confirmed" }),
+      network,
+    ),
+  });
+}
+```
+
+### Recover interrupted orders
+
+Supply a durable `OrderStore` with `get`, `set`, `delete` and `list` scoped to one environment, partner and cardholder. The default `MemoryOrderStore` loses its contents on restart. Serialize requests across tabs and processes because the client locks only within one instance.
+
+Call `cards.resumePending()` at startup. It can confirm a submitted payment without requesting another wallet transaction. Save each confirmed order. For an unpaid attempt, repeat the same request only after checking the original wallet. A replacement transaction can be recovered with `cards.resume(attemptId, { txHash })`. Include the original `purchaseCounter` for Solana if missing.
+
+| Error | Action |
+| --- | --- |
+| `PaymentPendingConfirmationError` | Keep the transaction and use `cards.resume(attemptId)` to finish confirmation. |
+| `PaymentOutcomeUnknownError` | Check the wallet and chain. Supply the recovered payment to `resume`. Only use `cards.discard(attemptId)` if nothing was sent. |
+| `PaymentFailedError` | Verify the failure before repeating the request. |
+| `UnfinishedOrderError` | Resume the open order or wait for an unpaid reservation to expire. |
+| `CardOrderFailedError` | Contact Zebec with the paid order ID. |
 
 ## First purchase
 
@@ -442,7 +539,7 @@ The SDK uses the signed authorization to select the contract method. The program
 
 The wallet SDK verifies the connected network, proxy, buyer, settlement token, current nonce, admin signature, validity and limits. A low allowance may trigger an ERC-20 approval before the purchase. A wrap or approval hash cannot confirm a card order.
 
-Configured EVM chain IDs are Ethereum (1), Base (8453), BNB Smart Chain (56), Polygon (137), Sepolia (11155111) and BSC Testnet (97). Discovery and deployed contracts determine availability. On chain 97 the SDK checks for both v2 methods before wallet writes. Use another enabled network if the proxy upgrade is pending. Polygon Amoy is unsupported.
+For partner EVM payments, use Ethereum (ETH, `ETHEREUM`, chain 1), Binance (BNB Smart Chain, `BINANCE`, chain 56) or Base (`BASE`, chain 8453). The SDK also recognizes Sepolia (11155111) and BSC Testnet (97). Discovery and deployed contracts determine availability. On chain 97 the SDK checks for both v2 methods before wallet writes. Use another enabled network if the proxy upgrade is pending.
 
 ### Pay on Solana
 
@@ -450,6 +547,7 @@ Install the companion SDK in the Node.js application that prepares and submits t
 
 ```sh
 npm install @zebec-network/zebec-card-v2-sdk@3.0.3 @solana/web3.js@^1.98.2
+npm install --save-dev @types/bn.js
 ```
 
 Use a provider wallet with `publicKey`, `signTransaction` and `signAllTransactions`. For a user-controlled wallet, forward the signing requests to the authenticated client and return the signed transactions to the provider. Keep transaction construction on the server to avoid bundling the Node crypto and Buffer dependencies in this preview. The separate `signMessage` function returns the wallet's raw signature bytes.
@@ -651,7 +749,7 @@ For a verified late deposit, `api.reconcileCheckout(operation, orderId, transact
 
 From the SDK checkout, run `npm test` to build the SDK and run offline tests. Test approval cancellation, duplicate submissions, interrupted receipt waiting, lost confirmation responses and switching between two customers in your application.
 
-The optional live scripts exercise the individual Partner API calls and wallet services. **They spend testnet funds and create real sandbox orders.** Use dedicated test wallets and a private, uncommitted `.env` in the SDK checkout. Use the three [server settings](#install) above plus the following values.
+The optional live scripts below exercise `ZebecCardClient`. **They spend testnet funds and create real sandbox orders.** Use dedicated test wallets and a private, uncommitted `.env` in the SDK checkout. Use the three [server settings](#install) above plus the following values.
 
 | Setting | Value |
 | --- | --- |
@@ -670,6 +768,8 @@ npm run test:e2e:evm
 ```sh
 npm run test:e2e:solana
 ```
+
+For a run started with the individual session methods, use `npm run test:e2e:session:evm` or `npm run test:e2e:session:solana`. Always resume with the original script family. Each family tracks its own payments.
 
 The scripts save local progress under `test/.partner-orders.local/`. Preserve these private records when resuming an interrupted run. They check order acceptance. Sandbox issuer fulfillment may remain pending, so use a fresh test customer for another first issuance.
 
