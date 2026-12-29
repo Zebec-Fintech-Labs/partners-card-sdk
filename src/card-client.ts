@@ -9,8 +9,8 @@ import {
 	ProfileIncompleteError,
 	UnfinishedOrderError,
 	ValidationError,
-} from "./errors";
-import { MemoryOrderStore, OrderAttempt, OrderStore } from "./order-store";
+} from "./errors.js";
+import { MemoryOrderStore, OrderAttempt, OrderStore } from "./order-store.js";
 import {
 	intentIdFrom,
 	OrderOperation,
@@ -19,10 +19,10 @@ import {
 	PartnerOrderQuote,
 	PartnerProgram,
 	PartnerQuoteRequest,
-} from "./partner-api";
-import { isTransientError } from "./partner-http";
-import { CardPayer, PayerAccount, PaymentRecorder, SubmittedPayment } from "./payers";
-import { contractTypeForProgram } from "./programs";
+} from "./partner-api.js";
+import { isTransientError } from "./partner-http.js";
+import { CardPayer, PayerAccount, PaymentRecorder, SubmittedPayment } from "./payers.js";
+import { contractTypeForProgram } from "./programs.js";
 
 export interface ZebecCardClientOptions {
 	api: PartnerApiClient;
@@ -407,7 +407,7 @@ export class ZebecCardClient {
 			},
 		};
 		try {
-			attempt.payment = await this.payer.pay(intent, () => this.api.getProfile(), recorder);
+			attempt.payment = await this.payer.pay(intent, recorder);
 		} catch (error) {
 			if (attempt.paymentStarted)
 				throw new PaymentOutcomeUnknownError(attempt.id, intent.intentId, error);

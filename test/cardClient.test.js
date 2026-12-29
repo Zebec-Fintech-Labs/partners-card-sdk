@@ -14,6 +14,7 @@ const {
 	evmPayer,
 	solanaPayer,
 } = require("../dist");
+const { signCardIntent } = require("./helpers/evmIntent");
 const {
 	accountInfo,
 	authorize: authorizeSolana,
@@ -59,10 +60,7 @@ function fakeApi({ chain, token, authorize, cards = [] }) {
 			return reply(200, state.quote);
 		},
 		"POST intent": async (url, body) => {
-			const intentId =
-				chain === "SOLANA"
-					? `00000000-0000-4000-8000-${String(state.quotes).padStart(12, "0")}`
-					: `intent-for-${body.quoteId}`;
+			const intentId = `00000000-0000-4000-8000-${String(state.quotes).padStart(12, "0")}`;
 			state.intents[intentId] ??= {
 				intentId,
 				status: "PENDING",
@@ -134,31 +132,21 @@ describe("ZebecCardClient", () => {
 
 		async function authorize(intentId) {
 			const validUntil = Math.floor(Date.now() / 1000) + 300;
-			const field = (name, type = "uint256") => ({ name, type });
-			const signature = await authority.signTypedData(
-				{ name: "ZebecCard", version: "2", chainId, verifyingContract: proxy },
-				{
-					DirectPaymentV2: [
-						field("user", "address"),
-						field("token", "address"),
-						field("amount"),
-						field("feeAmount"),
-						field("validUntil"),
-						field("nonce"),
-					],
-				},
-				{
-					user: wallet.address,
-					token: usdc,
-					amount: 12000000n,
-					feeAmount: 120000n,
-					validUntil,
-					nonce: 0n,
-				},
-			);
+			const { signature } = await signCardIntent({
+				authority,
+				chainId,
+				proxy,
+				intentId,
+				buyer: wallet.address,
+				usdc,
+				amount: 12000000n,
+				feeAmount: 120000n,
+				validUntil,
+			});
 			return {
-				scheme: "EVM_CARD_V2_EIP712",
-				messageLayout: "DIRECT_PAYMENT_V2",
+				scheme: "EVM_CARD_INTENT_EIP712",
+				messageLayout: "CARD_INTENT_V1",
+				paymentKind: "DIRECT",
 				intentId,
 				chainId: String(chainId),
 				contractAddress: proxy,
@@ -167,7 +155,6 @@ describe("ZebecCardClient", () => {
 				usdcAddress: usdc,
 				amountRaw: "12000000",
 				feeAmountRaw: "120000",
-				nonce: "0",
 				signatureData: { validUntil: String(validUntil), signature },
 			};
 		}
@@ -189,14 +176,15 @@ describe("ZebecCardClient", () => {
 				},
 			};
 			ZebecCard__factory.connect = (_address, runner) => ({
-				cardConfig: async () => ({
+				cardConfigV2: async () => ({
 					usdcAddress: usdc,
-					minCardAmount: 1n,
-					maxCardAmount: 10n ** 12n,
+					revenueVault: wallet.address,
+					cardVault: wallet.address,
+					feeSigner: authority.address,
+					paused: false,
 				}),
-				nonces: async () => 0n,
-				admin: async () => authority.address,
-				buyCardDirectV2: async () => runner.sendTransaction({ to: proxy }),
+				cardIntentPurchases: async () => ({ amount: 0n, purchasedAt: 0n }),
+				executeCardIntent: async () => runner.sendTransaction({ to: proxy }),
 			});
 			ERC20__factory.connect = () => ({
 				balanceOf: async () => 10n ** 12n,
@@ -426,8 +414,8 @@ describe("ZebecCardClient", () => {
 				const contract = card.parseTransaction({ data }) ? card : erc20;
 				const { fragment, name } = contract.parseTransaction({ data });
 				const known = {
-					nonces: [0n],
-					admin: [authority.address],
+					cardConfigV2: [usdc, wallet.address, wallet.address, authority.address, false],
+					cardIntentPurchases: [0n, 0n],
 					balanceOf: [10n ** 12n],
 					allowance: [10n ** 12n],
 				};
@@ -459,15 +447,14 @@ describe("ZebecCardClient", () => {
 			try {
 				const realPayer = evmPayer(wallet.connect(provider));
 				const events = [];
+				const intentId = "00000000-0000-4000-8000-000000000001";
 				const pay = async () =>
 					realPayer.pay(
 						{
-							intentId: "intent",
+							intentId,
 							status: "PENDING",
-							cardProgram: "carbon-intl",
-							feeAuthorization: await authorize("intent"),
+							feeAuthorization: await authorize(intentId),
 						},
-						async () => ({ email: "holder@example.org" }),
 						{
 							starting: async () => events.push("starting"),
 							notSent: async () => events.push("notSent"),
@@ -476,7 +463,7 @@ describe("ZebecCardClient", () => {
 					);
 				const submitted = await pay();
 				assert.equal(submitted.txHash, rawTransactions[0].hash);
-				assert.equal(card.parseTransaction(rawTransactions[0]).name, "buyCardDirectV2");
+				assert.equal(card.parseTransaction(rawTransactions[0]).name, "executeCardIntent");
 				assert.deepEqual(events.splice(0), ["starting", submitted.txHash]);
 
 				revert = true;

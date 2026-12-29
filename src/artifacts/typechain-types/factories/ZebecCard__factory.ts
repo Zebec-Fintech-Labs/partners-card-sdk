@@ -3,8 +3,8 @@
 /* eslint-disable */
 import { Contract, ContractFactory, ContractTransactionResponse, Interface } from "ethers";
 import type { Signer, ContractDeployTransaction, ContractRunner } from "ethers";
-import type { NonPayableOverrides } from "../common";
-import type { ZebecCard, ZebecCardInterface } from "../ZebecCard";
+import type { NonPayableOverrides } from "../common.js";
+import type { ZebecCard, ZebecCardInterface } from "../ZebecCard.js";
 
 const _abi = [
 	{

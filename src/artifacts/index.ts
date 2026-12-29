@@ -1,4 +1,4 @@
-import type { ZebecInstantCard } from "./zebec_instant_card";
+import type { ZebecInstantCard } from "./zebec_instant_card.js";
 import idl from "./zebec_instant_card.json" with { type: "json" };
 
 export * from "./abi/index.js";

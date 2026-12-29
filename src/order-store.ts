@@ -1,5 +1,5 @@
-import { OrderOperation, PartnerOrderQuote } from "./partner-api";
-import { SubmittedPayment } from "./payers";
+import { OrderOperation, PartnerOrderQuote } from "./partner-api.js";
+import { SubmittedPayment } from "./payers.js";
 
 /** Progress of one unfinished order. JSON-serializable. */
 export interface OrderAttempt {

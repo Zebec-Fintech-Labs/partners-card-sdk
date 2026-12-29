@@ -3,8 +3,8 @@
 /* eslint-disable */
 import { Contract, ContractFactory, ContractTransactionResponse, Interface } from "ethers";
 import type { Signer, ContractDeployTransaction, ContractRunner } from "ethers";
-import type { NonPayableOverrides } from "../common";
-import type { ERC20, ERC20Interface } from "../ERC20";
+import type { NonPayableOverrides } from "../common.js";
+import type { ERC20, ERC20Interface } from "../ERC20.js";
 
 const _abi = [
 	{

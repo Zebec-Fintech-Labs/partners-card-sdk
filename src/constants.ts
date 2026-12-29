@@ -1,4 +1,4 @@
-import { SupportedEvmChain } from "./chains";
+import { SupportedEvmChain } from "./chains.js";
 
 export const ZEBEC_CARD_ADDRESS: Record<SupportedEvmChain, string> = {
 	[SupportedEvmChain.Sepolia]: "0xD0e8f23ACcC1a7147Fb17E078A5cbe7ff1F47407",

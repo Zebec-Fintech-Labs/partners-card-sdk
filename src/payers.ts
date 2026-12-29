@@ -2,15 +2,15 @@ import { AnchorProvider } from "@coral-xyz/anchor";
 import { Connection, Transaction, VersionedTransaction } from "@solana/web3.js";
 import { ethers } from "ethers";
 
-import { SupportedEvmChain, parseSupportedChain } from "./chains";
-import { PartnerIntent } from "./partner-api";
-import { EvmCardPurchase, EvmCardServiceOptions, ZebecCardEvmService } from "./services";
+import { SupportedEvmChain, parseSupportedChain } from "./chains.js";
+import { PartnerIntent } from "./partner-api.js";
+import { EvmCardPurchase, EvmCardServiceOptions, ZebecCardEvmService } from "./services.js";
 import {
 	AnchorWallet,
 	SolanaCardPurchase,
 	SolanaNetwork,
 	ZebecCardSolanaService,
-} from "./solana-services";
+} from "./solana-services.js";
 
 export interface SubmittedPayment {
 	txHash: string;
@@ -44,11 +44,7 @@ export interface CardPayer {
 	/** Signs the quote's message in the encoding the Partner API expects. */
 	signMessage(message: string): Promise<string>;
 	/** Rejects only if no transaction was submitted, or if its outcome was left as `starting`. */
-	pay(
-		intent: PartnerIntent,
-		getProfile: () => Promise<{ email: string }>,
-		recorder: PaymentRecorder,
-	): Promise<SubmittedPayment>;
+	pay(intent: PartnerIntent, recorder: PaymentRecorder): Promise<SubmittedPayment>;
 	/** Rejects when the outcome is still undecided. */
 	waitForPayment(payment: SubmittedPayment): Promise<"confirmed" | "failed">;
 }
@@ -122,11 +118,10 @@ export function evmPayer(signer: ethers.Signer, options: EvmPayerOptions = {}): 
 		},
 		isSameToken: (a, b) => a.toLowerCase() === b.toLowerCase(),
 		signMessage: (message) => signer.signMessage(message),
-		async pay(intent, getProfile, recorder) {
+		async pay(intent, recorder) {
 			const purchase = intent as EvmCardPurchase["intent"];
 			const contract = purchase.feeAuthorization?.contractAddress ?? "";
 			const service = new ZebecCardEvmService(trackCardCall(signer, contract, recorder), {
-				getProfile,
 				resolveSwapRoute: options.resolveSwapRoute,
 			});
 			const transaction = await service.purchaseCard({
@@ -205,7 +200,7 @@ export function solanaPayer({
 			const signature = await wallet.signMessage(new TextEncoder().encode(message));
 			return ethers.encodeBase64(signature);
 		},
-		async pay(intent, _getProfile, recorder) {
+		async pay(intent, recorder) {
 			if (onSigned) throw new Error("Another payment is in progress on this wallet");
 			const purchase = intent as SolanaCardPurchase["intent"];
 			let payment: SubmittedPayment | undefined;

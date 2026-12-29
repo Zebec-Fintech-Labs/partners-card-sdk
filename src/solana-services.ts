@@ -11,9 +11,9 @@ import {
 } from "@solana/web3.js";
 import crypto from "crypto";
 
-import { ZEBEC_INSTANT_CARD_IDL } from "./artifacts";
-import type { ZebecInstantCard } from "./artifacts";
-import { SwapQuoteUnavailableError } from "./errors";
+import { ZEBEC_INSTANT_CARD_IDL } from "./artifacts/index.js";
+import type { ZebecInstantCard } from "./artifacts/index.js";
+import { SwapQuoteUnavailableError } from "./errors.js";
 
 export type SolanaNetwork = "mainnet-beta" | "devnet";
 export type SolanaCardProgram = Program<ZebecInstantCard>;

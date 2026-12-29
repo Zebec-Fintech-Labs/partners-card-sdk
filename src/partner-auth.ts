@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomUUID } from "crypto";
 
-import { ValidationError } from "./errors";
-import { parsePartnerOrigin, partnerRequest } from "./partner-http";
+import { ValidationError } from "./errors.js";
+import { parsePartnerOrigin, partnerRequest } from "./partner-http.js";
 
 export interface PartnerAuthConfig {
 	/** Assigned Partner API origin, without a path. */
