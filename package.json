@@ -40,12 +40,10 @@
 		"prepack": "npm run build"
 	},
 	"devDependencies": {
-		"@solana/web3.js": "^1.98.2",
 		"@typechain/ethers-v6": "^0.5.1",
 		"@types/jsonwebtoken": "^9.0.10",
 		"@types/mocha": "^10.0.10",
 		"@types/node": "^24.10.1",
-		"@zebec-network/zebec-card-v2-sdk": "^3.0.3",
 		"dotenv": "^17.2.3",
 		"mocha": "^11.7.5",
 		"prettier": "^3.7.3",
@@ -56,6 +54,9 @@
 		"typescript": "^5.9.3"
 	},
 	"dependencies": {
+		"@coral-xyz/anchor": "^0.31.1",
+		"@solana/spl-token": "^0.4.14",
+		"@solana/web3.js": "^1.98.2",
 		"ethers": "^6.17.0"
 	},
 	"repository": {

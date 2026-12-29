@@ -26,7 +26,7 @@ function loadConfig() {
 	};
 }
 
-function evmChain({ session, wallet, config }) {
+function evmChain({ wallet, config }) {
 	return {
 		id: config.chainId,
 		address: wallet.address,
@@ -35,11 +35,12 @@ function evmChain({ session, wallet, config }) {
 			ethers.getAddress(mint) === ethers.getAddress(USDC_ADDRESS[config.chainId]),
 		signMessage: (message) => wallet.signMessage(message),
 		async pay(intent, save) {
-			assert.equal(intent.feeAuthorization?.messageLayout, "DIRECT_PAYMENT_V2");
+			assert.ok(
+				["CARD_INTENT_V1", "DIRECT_PAYMENT_V2"].includes(intent.feeAuthorization?.messageLayout),
+			);
+			assert.ok(this.isUsdc(intent.feeAuthorization.tokenAddress));
 			assert.equal(Number(intent.feeAuthorization?.chainId), config.chainId);
-			const service = new ZebecCardEvmService(wallet, {
-				getProfile: () => session.getProfile(),
-			});
+			const service = new ZebecCardEvmService(wallet);
 			const transaction = await service.purchaseCard({ intent });
 			save({ txHash: transaction.hash });
 		},
@@ -66,7 +67,7 @@ describe("EVM live sandbox integration", () => {
 				BigInt(config.chainId),
 				"RPC chain does not match EVM_CHAIN_ID",
 			);
-			const chain = evmChain({ session, wallet, config });
+			const chain = evmChain({ wallet, config });
 			await issueOrReload({ session, token, chain, config });
 		} finally {
 			provider.destroy();

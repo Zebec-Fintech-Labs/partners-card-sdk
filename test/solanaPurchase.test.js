@@ -1,168 +1,301 @@
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
+const { AnchorProvider, Program } = require("@coral-xyz/anchor");
+const { getAssociatedTokenAddressSync } = require("@solana/spl-token");
+const { ComputeBudgetProgram, Ed25519Program, Keypair } = require("@solana/web3.js");
 const { ethers } = require("ethers");
-const { ZebecCardSolanaService } = require("../dist");
+const { ZEBEC_INSTANT_CARD_IDL, ZebecCardSolanaService } = require("../dist");
+const {
+	CARD_PROGRAM_ID,
+	JUPITER_PROGRAM_ID,
+	authorize,
+	blockhash,
+	coder,
+	createSwapTransaction,
+	decompile,
+	deriveConfigPda,
+	u64,
+} = require("./helpers/solanaIntent");
 
-const WSOL = "So11111111111111111111111111111111111111112";
-const bytes = (address) =>
-	Buffer.from(ethers.getBytes(ethers.toBeHex(ethers.decodeBase58(address), 32)));
-const u64 = (value) => {
-	const buffer = Buffer.alloc(8);
-	buffer.writeBigUInt64LE(BigInt(value));
-	return buffer;
-};
-const key = (address) => ({ toBase58: () => address });
+describe("Solana unified card intents", () => {
+	const buyer = Keypair.generate();
+	const usdc = Keypair.generate().publicKey;
+	const sourceMint = Keypair.generate().publicKey;
+	let broadcasts, config, currentSwap, intent, program, provider, sent, service;
 
-describe("Solana signed card purchases", () => {
-	const buyer = ethers.encodeBase58(crypto.randomBytes(32));
-	const usdc = ethers.encodeBase58(crypto.randomBytes(32));
-	let calls, cardService, service, intent, counter;
-
-	function authorize({ user = buyer, amount = 12000000, expiresIn = 300, data } = {}) {
-		const hash = crypto
-			.createHash("sha256")
-			.update(data ?? Buffer.concat([bytes(usdc), u64(amount)]))
-			.digest();
-		const validUntil = Math.floor(Date.now() / 1000) + expiresIn;
-		const message = Buffer.concat([
-			bytes(user),
-			hash,
-			u64(120000),
-			crypto.randomBytes(32),
-			u64(validUntil),
-		]);
-		return {
-			messageBase64: message.toString("base64"),
-			signatureBase64: crypto.randomBytes(64).toString("base64"),
-		};
+	function directData(amount = 12000000) {
+		return Buffer.concat([usdc.toBuffer(), u64(amount)]);
 	}
-	function useSwap(inputMint = WSOL) {
-		intent.quote.payment.tokenAddress = inputMint;
+
+	function useSwap() {
+		currentSwap = createSwapTransaction(buyer.publicKey);
+		intent.quote.payment.tokenAddress = sourceMint.toBase58();
 		intent.quote.tokenAmountAtomic = "1000000000";
-		Object.assign(intent.feeAuthorization, {
+		intent.feeAuthorization = {
+			intentId: intent.intentId,
 			paymentKind: "SWAP",
-			signatureData: authorize({ data: Buffer.from("swap") }),
-			swapTransactionBase64: Buffer.from("jupiter").toString("base64"),
-			quoteResponse: { inputMint, outputMint: usdc, inAmount: "1000000000" },
-		});
+			signatureData: authorize({
+				user: buyer.publicKey,
+				intentId: intent.intentId,
+				data: currentSwap.swapData,
+			}),
+			swapTransactionBase64: currentSwap.serialized,
+			quoteResponse: {
+				inputMint: sourceMint.toBase58(),
+				outputMint: usdc.toBase58(),
+				inAmount: "1000000000",
+			},
+		};
+		return currentSwap;
 	}
 
 	beforeEach(() => {
-		calls = [];
-		counter = 42n;
-		const buy = (method) => async (params) => {
-			calls.push([method, params]);
-			return { execute: async () => "tx-signature" };
+		broadcasts = 0;
+		currentSwap = undefined;
+		sent = undefined;
+		config = {
+			usdcMint: usdc,
+			revenueVault: Keypair.generate().publicKey,
+			cardVault: Keypair.generate().publicKey,
+			feeSigner: Keypair.generate().publicKey,
+			paused: false,
 		};
-		cardService = {
-			network: "devnet",
-			provider: { publicKey: key(buyer) },
-			getNextCardIndex: async () => counter,
-			getCardConfigInfo: async () => ({ usdcMint: key(usdc) }),
-			buySilverCardV2: buy("silver"),
-			buyCarbonCardV2: buy("carbon"),
+		const wallet = {
+			publicKey: buyer.publicKey,
+			signTransaction: async (transaction) => {
+				transaction.sign([buyer]);
+				return transaction;
+			},
+			signAllTransactions: async (transactions) => {
+				for (const transaction of transactions) transaction.sign([buyer]);
+				return transactions;
+			},
 		};
-		service = new ZebecCardSolanaService(cardService, {
-			getProfile: async () => ({ email: "CardHolder@example.org" }),
-		});
+		const connection = {
+			getLatestBlockhash: async () => ({ blockhash: blockhash(), lastValidBlockHeight: 100 }),
+			getAccountInfo: async (address) => {
+				if (currentSwap && address.equals(currentSwap.lookupTable.key))
+					return currentSwap.lookupAccountInfo;
+				throw new Error(`Unexpected account lookup: ${address}`);
+			},
+		};
+		provider = new AnchorProvider(connection, wallet, { commitment: "confirmed" });
+		program = new Program(ZEBEC_INSTANT_CARD_IDL, provider);
+		program.account.cardConfigV2.fetch = async () => config;
+		provider.sendAndConfirm = async (transaction) => {
+			sent = await wallet.signTransaction(transaction);
+			broadcasts++;
+			return ethers.encodeBase58(sent.signatures[0]);
+		};
+		service = new ZebecCardSolanaService(provider, "devnet", program);
 		intent = {
-			intentId: "intent",
+			intentId: crypto.randomUUID(),
 			status: "PENDING",
 			quote: {
-				programId: "carbon-intl",
 				amount: { amount: 11.88, currencyCode: "USD" },
-				payment: { chain: "SOLANA", network: "TESTNET", tokenAddress: usdc },
+				payment: { chain: "SOLANA", network: "TESTNET", tokenAddress: usdc.toBase58() },
 				tokenAmountAtomic: "12000000",
 			},
-			feeAuthorization: {
-				intentId: "intent",
-				nextCardCounter: "42",
-				signatureData: authorize(),
-			},
+		};
+		intent.feeAuthorization = {
+			intentId: intent.intentId,
+			paymentKind: "DIRECT",
+			signatureData: authorize({
+				user: buyer.publicKey,
+				intentId: intent.intentId,
+				data: directData(),
+			}),
 		};
 	});
 
-	it("pays a direct USDC intent with the signed terms", async () => {
-		assert.deepEqual(await service.purchaseCard({ intent }), {
-			signature: "tx-signature",
-			purchaseCounter: 42,
-		});
-		const [[method, params]] = calls;
-		assert.equal(method, "carbon");
-		assert.equal(Number(params.amount), 12);
-		assert.equal(params.inputMintAddress, usdc);
-		assert.equal(params.outputMintAddress, usdc);
-		assert.equal(params.nextCardCounter, 42n);
-		assert.equal(params.currency, "USD");
-		assert.equal(params.reloadCardId, "");
-		assert.equal(params.signatureData.message.length, 112);
-		assert.equal(params.validUntil, params.signatureData.message.readBigInt64LE(104));
-		assert.equal(
-			params.emailHash.toString("hex"),
-			crypto.createHash("sha256").update("CardHolder@example.org").digest("hex"),
-		);
-		// The companion SDK selects a swap by the presence of this key.
-		assert.ok(!("quoteInfo" in params));
-	});
-	it("reloads the quoted card", async () => {
-		intent.quote.cardId = "card-1";
-		await service.purchaseCard({ intent });
-		assert.equal(calls[0][1].reloadCardId, "card-1");
-	});
 	it("accepts a mainnet quote on mainnet", async () => {
-		cardService.network = "mainnet-beta";
+		service = new ZebecCardSolanaService(provider, "mainnet-beta", program);
 		intent.quote.payment.network = "MAINNET";
-		assert.equal((await service.purchaseCard({ intent })).signature, "tx-signature");
-	});
-	it("issues a Silver card", async () => {
-		intent.quote.programId = "silver-regional-na";
 		await service.purchaseCard({ intent });
-		assert.equal(calls[0][0], "silver");
+		assert.equal(broadcasts, 1);
 	});
-	it("pays a swap with the backend's exact transaction", async () => {
-		useSwap();
+
+	it("executes a direct USDC intent with the signed terms", async () => {
+		const result = await service.purchaseCard({ intent });
+		assert.equal(result.signature, ethers.encodeBase58(sent.signatures[0]));
+		const instructions = decompile(sent);
+		assert.equal(instructions.length, 2);
+		assert.ok(instructions[0].programId.equals(Ed25519Program.programId));
+		assert.ok(instructions[1].programId.equals(CARD_PROGRAM_ID));
+		const decoded = coder.instruction.decode(instructions[1].data);
+		assert.equal(decoded.name, "executeCardIntent");
+		const params = decoded.data.params;
+		assert.deepEqual(
+			params.intentId,
+			Array.from(Buffer.from(intent.intentId.replaceAll("-", ""), "hex")),
+		);
+		assert.deepEqual(params.paymentKind, { direct: {} });
+		assert.equal(params.amount.toString(), "12000000");
+		assert.equal(params.swapData.length, 0);
+		assert.equal(params.feeAmount.toString(), "120000");
+		assert.equal(
+			params.validUntil.toString(),
+			Buffer.from(intent.feeAuthorization.signatureData.messageBase64, "base64")
+				.readBigInt64LE(104)
+				.toString(),
+		);
+		const keys = instructions[1].keys;
+		assert.ok(keys[0].pubkey.equals(buyer.publicKey));
+		assert.ok(keys[1].pubkey.equals(buyer.publicKey));
+		assert.ok(keys[2].pubkey.equals(usdc));
+		assert.ok(keys[3].pubkey.equals(getAssociatedTokenAddressSync(usdc, buyer.publicKey)));
+		assert.ok(keys[5].pubkey.equals(deriveConfigPda()));
+		assert.ok(keys[6].pubkey.equals(config.cardVault));
+		assert.ok(keys[7].pubkey.equals(getAssociatedTokenAddressSync(usdc, config.cardVault, true)));
+		assert.ok(keys[8].pubkey.equals(config.revenueVault));
+		assert.ok(
+			keys[9].pubkey.equals(getAssociatedTokenAddressSync(usdc, config.revenueVault, true)),
+		);
+		assert.ok(keys[12].pubkey.equals(CARD_PROGRAM_ID));
+	});
+
+	it("executes a swap with Jupiter data, accounts and surrounding instructions", async () => {
+		const swap = useSwap();
+		service = new ZebecCardSolanaService(provider, "devnet", program, ({ before, after }) => {
+			assert.equal(before.length, 2);
+			assert.ok(before[1].data.equals(swap.setup.data));
+			assert.ok(after[0].data.equals(swap.cleanup.data));
+			return true;
+		});
 		await service.purchaseCard({ intent });
-		const params = calls[0][1];
-		assert.equal(params.swapTransactionBytes.toString(), "jupiter");
-		assert.equal(params.quoteInfo, intent.feeAuthorization.quoteResponse);
-		assert.equal(params.wrapAndUnwrapWsol, true);
+		const instructions = decompile(sent, [swap.lookupTable]);
+		assert.ok(instructions[0].programId.equals(ComputeBudgetProgram.programId));
+		assert.ok(instructions[1].data.equals(swap.setup.data));
+		assert.ok(instructions.at(-1).data.equals(swap.cleanup.data));
+		assert.equal(
+			instructions.filter((instruction) => instruction.programId.equals(CARD_PROGRAM_ID)).length,
+			1,
+		);
+		assert.equal(
+			instructions.filter((instruction) => instruction.programId.equals(JUPITER_PROGRAM_ID)).length,
+			0,
+		);
+		assert.equal(
+			instructions.filter((instruction) =>
+				instruction.programId.equals(ComputeBudgetProgram.programId),
+			).length,
+			1,
+		);
+		const executeIndex = instructions.findIndex((instruction) =>
+			instruction.programId.equals(CARD_PROGRAM_ID),
+		);
+		assert.ok(instructions[executeIndex - 1].programId.equals(Ed25519Program.programId));
+		const execute = instructions[executeIndex];
+		const params = coder.instruction.decode(execute.data).data.params;
+		assert.deepEqual(params.paymentKind, { swap: {} });
+		assert.equal(params.amount.toString(), "0");
+		assert.ok(Buffer.from(params.swapData).equals(swap.swapData));
+		assert.ok(execute.keys[12].pubkey.equals(JUPITER_PROGRAM_ID));
+		assert.deepEqual(
+			execute.keys.slice(14).map(({ pubkey, isSigner, isWritable }) => ({
+				pubkey: pubkey.toBase58(),
+				isSigner,
+				isWritable,
+			})),
+			swap.swapKeys.map(({ pubkey, isSigner, isWritable }) => ({
+				pubkey: pubkey.toBase58(),
+				isSigner,
+				isWritable,
+			})),
+		);
 	});
 
 	for (const [name, alter, error] of [
 		["a non-pending intent", () => (intent.status = "COMPLETED"), /pending intent/],
-		["another intent's authorization", () => (intent.feeAuthorization.intentId = "x"), /pending/],
+		[
+			"another intent's authorization",
+			() => (intent.feeAuthorization.intentId = crypto.randomUUID()),
+			/pending/,
+		],
 		["a missing quote", () => delete intent.quote, /accepted quote/],
-		["a missing program", () => delete intent.quote.programId, /missing its card program/],
-		["a conflicting program", () => (intent.cardProgram = "silver-regional-na"), /different card/],
+		["unapproved swap setup and cleanup", useSwap, /Unapproved swap/],
 		["a mainnet quote on devnet", () => (intent.quote.payment.network = "MAINNET"), /network/],
-		["a testnet quote on mainnet", () => (cardService.network = "mainnet-beta"), /network/],
+		[
+			"a testnet quote on mainnet",
+			() => (service = new ZebecCardSolanaService(provider, "mainnet-beta", program)),
+			/network/,
+		],
 		["an unknown quote network", () => (intent.quote.payment.network = "DEVNET"), /network/],
 		["a missing quote network", () => delete intent.quote.payment.network, /network/],
 		["an EVM quote", () => (intent.quote.payment.chain = "ETHEREUM"), /network/],
-		["a disconnected wallet", () => (cardService.provider = {}), /connected/],
 		[
 			"another wallet's authorization",
-			() => (intent.feeAuthorization.signatureData = authorize({ user: usdc })),
+			() =>
+				(intent.feeAuthorization.signatureData = authorize({
+					user: sourceMint,
+					intentId: intent.intentId,
+					data: directData(),
+				})),
 			/connected wallet/,
 		],
 		[
 			"an expired authorization",
-			() => (intent.feeAuthorization.signatureData = authorize({ expiresIn: -1 })),
+			() =>
+				(intent.feeAuthorization.signatureData = authorize({
+					user: buyer.publicKey,
+					intentId: intent.intentId,
+					data: directData(),
+					expiresIn: -1,
+				})),
 			/expired/,
 		],
-		["an altered amount", () => (intent.quote.tokenAmountAtomic = "13000000"), /USDC amount/],
+		[
+			"an invalid UUID",
+			() => {
+				intent.intentId = "intent";
+				intent.feeAuthorization.intentId = "intent";
+			},
+			/UUID/,
+		],
+		[
+			"the wrong purchase PDA",
+			() =>
+				(intent.feeAuthorization.signatureData = authorize({
+					user: buyer.publicKey,
+					intentId: intent.intentId,
+					data: directData(),
+					purchasePda: sourceMint,
+				})),
+			/purchase account/,
+		],
+		["a paused config", () => (config.paused = true), /paused/],
+		[
+			"a mismatched payment kind",
+			() => (intent.feeAuthorization.paymentKind = "SWAP"),
+			/payment token/,
+		],
+		[
+			"a swap transaction on a direct quote",
+			() => (intent.feeAuthorization.swapTransactionBase64 = "eA=="),
+			/direct USDC/,
+		],
+		[
+			"an altered amount",
+			() => (intent.quote.tokenAmountAtomic = "13000000"),
+			/payment instruction/,
+		],
+		[
+			"an excessive fee",
+			() =>
+				(intent.feeAuthorization.signatureData = authorize({
+					user: buyer.publicKey,
+					intentId: intent.intentId,
+					data: directData(),
+					fee: 12000000,
+				})),
+			/payment amount/,
+		],
 		[
 			"an unknown message layout",
 			() =>
 				(intent.feeAuthorization.signatureData.messageBase64 =
 					Buffer.alloc(136).toString("base64")),
 			/layout/,
-		],
-		["a stale counter", () => (counter = 43n), /counter has changed/],
-		[
-			"a reload without its card",
-			() => (intent.quote.signingMessage = "Action: reload\nCarbon Card: x"),
-			/card ID/,
 		],
 		[
 			"a swap without its transaction",
@@ -180,10 +313,32 @@ describe("Solana signed card purchases", () => {
 			},
 			/Swap route/,
 		],
+		[
+			"a swap with altered signed data",
+			() => {
+				useSwap();
+				intent.feeAuthorization.signatureData = authorize({
+					user: buyer.publicKey,
+					intentId: intent.intentId,
+					data: Buffer.from("another-route"),
+				});
+			},
+			/payment instruction/,
+		],
+		[
+			"a swap paid by another wallet",
+			() => {
+				useSwap();
+				intent.feeAuthorization.swapTransactionBase64 = createSwapTransaction(
+					Keypair.generate().publicKey,
+				).serialized;
+			},
+			/fee payer/,
+		],
 	])
-		it("rejects " + name + " before building a transaction", async () => {
+		it("rejects " + name + " before wallet approval", async () => {
 			alter();
 			await assert.rejects(service.purchaseCard({ intent }), error);
-			assert.deepEqual(calls, []);
+			assert.equal(broadcasts, 0);
 		});
 });

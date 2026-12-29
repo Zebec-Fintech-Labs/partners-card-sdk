@@ -1,3 +1,4 @@
+import { encodeBase58 } from "ethers";
 import { isDeepStrictEqual } from "node:util";
 import type { PartnerSession } from "./partner-api";
 import type {
@@ -73,7 +74,11 @@ export class PaymentSaveError extends Error {
 export function isEvmOrderIntent(
 	intent: PartnerOrderIntent,
 ): intent is PartnerOrderIntent & { status: "PENDING"; feeAuthorization: PartnerEvmAuthorization } {
-	return intent.status === "PENDING" && intent.feeAuthorization?.scheme === "EVM_CARD_V2_EIP712";
+	return (
+		intent.status === "PENDING" &&
+		(intent.feeAuthorization?.scheme === "EVM_CARD_V2_EIP712" ||
+			intent.feeAuthorization?.scheme === "EVM_CARD_INTENT_EIP712")
+	);
 }
 
 /** Narrow an API intent for the Solana purchase service, which requires payment instructions. */
@@ -84,7 +89,12 @@ export function isSolanaOrderIntent(intent: PartnerOrderIntent): intent is Partn
 } {
 	return (
 		intent.status === "PENDING" &&
-		intent.feeAuthorization?.scheme === "SOLANA_CARD_V2_ED25519" &&
+		!!intent.feeAuthorization &&
+		(intent.feeAuthorization.scheme === "SOLANA_CARD_V2_ED25519" ||
+			((intent.feeAuthorization.scheme === undefined ||
+				intent.feeAuthorization.scheme === "SOLANA_CARD_INTENT_ED25519") &&
+				!!intent.feeAuthorization.signatureData?.messageBase64 &&
+				!!intent.feeAuthorization.signatureData.signatureBase64)) &&
 		intent.quote?.payment?.chain === "SOLANA"
 	);
 }
@@ -160,17 +170,31 @@ export async function runPurchase(
 		!(Date.parse(reserved.expiresAt) > Date.now())
 	)
 		throw new Error("Intent is not payable");
+	const intent = { ...reserved, quote };
+	// Unified Solana authorizations bind the wallet in the signed message.
+	// The service checks the signed payment data against the accepted quote.
+	const unifiedSolana =
+		wallet.kind === "solana" &&
+		isSolanaOrderIntent(intent) &&
+		intent.feeAuthorization.scheme !== "SOLANA_CARD_V2_ED25519";
+	if (unifiedSolana) {
+		const message = Buffer.from(intent.feeAuthorization.signatureData.messageBase64, "base64");
+		if (message.length < 32 || encodeBase58(message.subarray(0, 32)) !== query.buyerAddress)
+			throw new Error("Reservation does not match the signed purchase");
+	}
 	if (
 		(reserved.cardProgram && reserved.cardProgram !== quote.programId) ||
 		(reserved.quote && !isDeepStrictEqual(reserved.quote, quote)) ||
 		!auth ||
 		auth.intentId !== intentId ||
-		auth.amountRaw !== quote.tokenAmountAtomic ||
-		normalize(auth.userAddress) !== normalize(query.buyerAddress) ||
-		normalize(auth.tokenAddress) !== normalize(paymentTerms.tokenAddress)
+		((!unifiedSolana || auth.amountRaw !== undefined) &&
+			auth.amountRaw !== quote.tokenAmountAtomic) ||
+		((!unifiedSolana || auth.userAddress !== undefined) &&
+			normalize(auth.userAddress ?? "") !== normalize(query.buyerAddress)) ||
+		((!unifiedSolana || auth.tokenAddress !== undefined) &&
+			normalize(auth.tokenAddress ?? "") !== normalize(paymentTerms.tokenAddress))
 	)
 		throw new Error("Reservation does not match the signed purchase");
-	const intent = { ...reserved, quote };
 	let payment: PartnerPaymentEvidence;
 	if (wallet.kind === "evm" && isEvmOrderIntent(intent)) {
 		const tx = await wallet.service.purchaseCard({ ...wallet.options, intent });
@@ -181,14 +205,16 @@ export async function runPurchase(
 		if (receipt?.status !== 1 || receipt.hash !== payment.txHash)
 			throw new Error("No successful receipt for the submitted transaction");
 	} else if (wallet.kind === "solana" && isSolanaOrderIntent(intent)) {
-		const { signature, purchaseCounter } = await wallet.service.purchaseCard({ intent });
+		const { signature, purchaseCounter }: { signature: string; purchaseCounter?: number } =
+			await wallet.service.purchaseCard({ intent });
 		if (!signature) throw new Error("Missing Solana payment evidence");
-		payment = { txHash: signature, purchaseCounter };
+		payment = { txHash: signature, ...(purchaseCounter !== undefined && { purchaseCounter }) };
 		await recordPayment(journal, intentId, payment);
 		if (
-			!Number.isSafeInteger(purchaseCounter) ||
-			purchaseCounter <= 0 ||
-			purchaseCounter !== Number(intent.feeAuthorization.nextCardCounter)
+			purchaseCounter !== undefined &&
+			(!Number.isSafeInteger(purchaseCounter) ||
+				purchaseCounter <= 0 ||
+				purchaseCounter !== Number(intent.feeAuthorization.nextCardCounter))
 		)
 			throw new Error("Unexpected purchase counter");
 	} else {

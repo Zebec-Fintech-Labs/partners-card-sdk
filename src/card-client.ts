@@ -9,8 +9,8 @@ import {
 	ProfileIncompleteError,
 	UnfinishedOrderError,
 	ValidationError,
-} from "./errors";
-import { MemoryOrderStore, OrderAttempt, OrderStore } from "./order-store";
+} from "./errors.js";
+import { MemoryOrderStore, OrderAttempt, OrderStore } from "./order-store.js";
 import {
 	intentIdFrom,
 	OrderOperation,
@@ -19,10 +19,10 @@ import {
 	PartnerOrderQuote,
 	PartnerProgram,
 	PartnerQuoteRequest,
-} from "./partner-api-client";
-import { isTransientError } from "./partner-http";
-import { CardPayer, PayerAccount, PaymentRecorder, SubmittedPayment } from "./payers";
-import { contractTypeForProgram } from "./programs";
+} from "./partner-api-client.js";
+import { isTransientError } from "./partner-http.js";
+import { CardPayer, PayerAccount, PaymentRecorder, SubmittedPayment } from "./payers.js";
+import { contractTypeForProgram } from "./programs.js";
 
 export interface ZebecCardClientOptions {
 	api: PartnerApiClient;
@@ -174,7 +174,8 @@ export class ZebecCardClient {
 
 	/**
 	 * Confirms one paid order. Supply `payment` if its hash was not captured, or if the wallet
-	 * replaced the transaction. Solana payments also need the purchase counter if it was not saved.
+	 * replaced the transaction. Legacy Solana payments also need the purchase counter if it was not
+	 * saved.
 	 */
 	async resume(attemptId: string, payment?: SubmittedPayment): Promise<CardOrder> {
 		return this.exclusive(attemptId, async () => {
@@ -231,8 +232,9 @@ export class ZebecCardClient {
 		const program = (await this.getPrograms(operation)).find(matches);
 		if (!program)
 			throw new ValidationError(`Card program is not available on ${account.sourceChain}`);
-		const token = program.acceptedTokens?.find(({ sourceTokenMint }) =>
-			this.payer.isSameToken(sourceTokenMint, sourceToken),
+		const token = program.acceptedTokens?.find(
+			({ chain, sourceTokenMint }) =>
+				chain === account.sourceChain && this.payer.isSameToken(sourceTokenMint, sourceToken),
 		);
 		if (!token)
 			throw new ValidationError(`${program.programId} does not accept token ${sourceToken}`);
@@ -406,7 +408,7 @@ export class ZebecCardClient {
 			},
 		};
 		try {
-			attempt.payment = await this.payer.pay(intent, () => this.api.getProfile(), recorder);
+			attempt.payment = await this.payer.pay(intent, recorder);
 		} catch (error) {
 			if (attempt.paymentStarted)
 				throw new PaymentOutcomeUnknownError(attempt.id, intent.intentId, error);
@@ -469,6 +471,8 @@ export class ZebecCardClient {
 			throw new ValidationError("Quote does not support fee-authorized payment");
 		if (!quote.quoteId || typeof quote.signingMessage !== "string" || !quote.tokenAmountAtomic)
 			throw new ValidationError("Quote is incomplete");
+		if (quote.payment.chain !== request.sourceChain)
+			throw new ValidationError("Quote uses a different payment chain");
 		const { tokenAddress, tokenDecimals = target.tokenDecimals } = quote.payment;
 		if (tokenAddress && !this.payer.isSameToken(tokenAddress, request.sourceTokenMint))
 			throw new ValidationError("Quote uses a different payment token");
@@ -488,10 +492,16 @@ export class ZebecCardClient {
 			(intent.cardProgram ?? attempt.programId) !== attempt.programId ||
 			intent.quote.programId !== attempt.programId ||
 			(intent.quote.cardId ?? undefined) !== attempt.cardId ||
-			BigInt(intent.quote.tokenAmountAtomic ?? approved) > approved ||
+			intent.quote.quoteId !== quote.quoteId ||
+			intent.quote.payment?.chain !== quote.payment.chain ||
+			intent.quote.payment?.network !== quote.payment.network ||
+			intent.quote.payment?.method !== quote.payment.method ||
+			(intent.quote.payment.tokenAddress !== undefined &&
+				!this.payer.isSameToken(intent.quote.payment.tokenAddress, attempt.sourceToken)) ||
+			intent.quote.tokenAmountAtomic !== quote.tokenAmountAtomic ||
 			(auth &&
 				"amountRaw" in auth &&
-				(BigInt(auth.amountRaw) > approved ||
+				(BigInt(auth.amountRaw) !== approved ||
 					!this.payer.isSameToken(auth.tokenAddress, attempt.sourceToken)))
 		)
 			throw new ValidationError("Order intent does not match the accepted quote");

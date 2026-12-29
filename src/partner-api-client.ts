@@ -1,7 +1,7 @@
-import { ValidationError } from "./errors";
-import { parsePartnerOrigin, partnerRequest } from "./partner-http";
-import { EvmFeeAuthorization } from "./services";
-import { SolanaFeeAuthorization } from "./solana-services";
+import { ValidationError } from "./errors.js";
+import { parsePartnerOrigin, partnerRequest } from "./partner-http.js";
+import { EvmFeeAuthorization } from "./services.js";
+import { SolanaFeeAuthorization } from "./solana-services.js";
 
 export type OrderOperation = "create" | "reload";
 
@@ -84,7 +84,7 @@ export interface PartnerIntent {
 
 export interface PaymentConfirmation {
 	txHash: string;
-	/** Required for Solana payments. */
+	/** Only used by legacy Solana instructions. */
 	purchaseCounter?: number;
 }
 

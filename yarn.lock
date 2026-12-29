@@ -117,11 +117,6 @@
   resolved "https://registry.yarnpkg.com/@noble/hashes/-/hashes-1.8.2.tgz#70f1db669b395da9ecec989d080dcca2dedd3f7c"
   integrity sha512-VikVyIydzTgljeRv24Tm3dC6OlUzV9maz6WNtXgNsXXqSWsLggZ5SiVRjnIOuPIscCxpV/8PszvRW2mpsVgKBA==
 
-"@noble/hashes@^2.2.0":
-  version "2.5.1"
-  resolved "https://registry.yarnpkg.com/@noble/hashes/-/hashes-2.5.1.tgz#28ca68ac4244b2f989330d09c70d9d9e28acf594"
-  integrity sha512-mhnBGOEFngMqupzVZ3fN0kiDrb5SMM9mXnG3FE4FlUSR+wRlaUr1P5GGvTc7aaiZfW5ZtDwPMILuy7IyNpIE4g==
-
 "@pkgjs/parseargs@^0.11.0":
   version "0.11.0"
   resolved "https://registry.yarnpkg.com/@pkgjs/parseargs/-/parseargs-0.11.0.tgz#a77ea742fab25775145434eb1d2328cf5013ac33"
@@ -379,35 +374,6 @@
   dependencies:
     "@types/node" "*"
 
-"@zebec-network/core-utils@^1.3.1":
-  version "1.3.1"
-  resolved "https://registry.yarnpkg.com/@zebec-network/core-utils/-/core-utils-1.3.1.tgz#eb22a1595e1ab44382fead6a44301a37c17720ed"
-  integrity sha512-CWrn3FRWfvbNgbIzJJuoOo2jCzUyevjM525gLFJThfTBMBDRTmeT+9tZ2s7oYgmr4EDtkiD6AyyrnxXIRjKjfA==
-  dependencies:
-    "@noble/hashes" "^2.2.0"
-    bignumber.js "^11.1.1"
-
-"@zebec-network/solana-common@^2.6.1":
-  version "2.6.1"
-  resolved "https://registry.yarnpkg.com/@zebec-network/solana-common/-/solana-common-2.6.1.tgz#7e572182e26f9e3a8bd521ad18c631f9010521d1"
-  integrity sha512-FTZu5UFvNQ6Tf1l1uTcapAl2f3MhYxOarFNuAQYkwX+XdPQgDTbwk4cfGpTVaQPlfWnW7veH3JzL+D9NhaNdzA==
-  dependencies:
-    "@coral-xyz/anchor" "^0.31.1"
-    bignumber.js "^11.1.1"
-
-"@zebec-network/zebec-card-v2-sdk@^3.0.3":
-  version "3.0.3"
-  resolved "https://registry.yarnpkg.com/@zebec-network/zebec-card-v2-sdk/-/zebec-card-v2-sdk-3.0.3.tgz#b8e518af823d69beae9655a3bf10471a122f0555"
-  integrity sha512-eCbs0TgtijIij4arzBnIWjv30xlDzKnin/OjDAdWImhqrxKnxGmBctRWvf0OPRDWSfdqhCG7dV0KlMtqY0Jycg==
-  dependencies:
-    "@coral-xyz/anchor" "^0.31.1"
-    "@solana/spl-token" "^0.4.14"
-    "@solana/web3.js" "^1.98.2"
-    "@zebec-network/core-utils" "^1.3.1"
-    "@zebec-network/solana-common" "^2.6.1"
-    bignumber.js "^11.1.1"
-    buffer "^6.0.3"
-
 acorn-walk@^8.1.1:
   version "8.3.4"
   resolved "https://registry.yarnpkg.com/acorn-walk/-/acorn-walk-8.3.4.tgz#794dd169c3977edf4ba4ea47583587c5866236b7"
@@ -504,11 +470,6 @@ bigint-buffer@^1.1.5:
   integrity sha512-trfYco6AoZ+rKhKnxA0hgX0HAbVP/s808/EuDSe2JDzUnCp/xAsli35Orvk67UrTEcwuxZqYZDmfA2RXJgxVvA==
   dependencies:
     bindings "^1.3.0"
-
-bignumber.js@^11.1.1:
-  version "11.1.5"
-  resolved "https://registry.yarnpkg.com/bignumber.js/-/bignumber.js-11.1.5.tgz#0f678769f989e6947138d16adaaaa475a9b0bc65"
-  integrity sha512-6WmzCNtUnfKpbozq+hOgWaZMMzORmYBwF1xZScyoIX3QRYWeKTtxxwDOW5tIz7C9BdjkIYHGTcelCLkXg0mndw==
 
 bignumber.js@^9.0.1:
   version "9.3.1"

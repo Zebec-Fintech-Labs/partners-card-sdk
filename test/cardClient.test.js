@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 const { ethers } = require("ethers");
+const { Keypair, VersionedTransaction } = require("@solana/web3.js");
 const {
 	ERC20__factory,
 	MemoryOrderStore,
@@ -13,6 +14,15 @@ const {
 	evmPayer,
 	solanaPayer,
 } = require("../dist");
+const { signCardIntent } = require("./helpers/evmIntent");
+const {
+	accountInfo,
+	authorize: authorizeSolana,
+	blockhash,
+	deriveConfigPda,
+	encodeConfig,
+	u64,
+} = require("./helpers/solanaIntent");
 
 const ORIGIN = "https://partner.example";
 const reply = (status, body) => new Response(JSON.stringify(body), { status });
@@ -50,7 +60,7 @@ function fakeApi({ chain, token, authorize, cards = [] }) {
 			return reply(200, state.quote);
 		},
 		"POST intent": async (url, body) => {
-			const intentId = `intent-for-${body.quoteId}`;
+			const intentId = `00000000-0000-4000-8000-${String(state.quotes).padStart(12, "0")}`;
 			state.intents[intentId] ??= {
 				intentId,
 				status: "PENDING",
@@ -122,31 +132,21 @@ describe("ZebecCardClient", () => {
 
 		async function authorize(intentId) {
 			const validUntil = Math.floor(Date.now() / 1000) + 300;
-			const field = (name, type = "uint256") => ({ name, type });
-			const signature = await authority.signTypedData(
-				{ name: "ZebecCard", version: "2", chainId, verifyingContract: proxy },
-				{
-					DirectPaymentV2: [
-						field("user", "address"),
-						field("token", "address"),
-						field("amount"),
-						field("feeAmount"),
-						field("validUntil"),
-						field("nonce"),
-					],
-				},
-				{
-					user: wallet.address,
-					token: usdc,
-					amount: 12000000n,
-					feeAmount: 120000n,
-					validUntil,
-					nonce: 0n,
-				},
-			);
+			const { signature } = await signCardIntent({
+				authority,
+				chainId,
+				proxy,
+				intentId,
+				buyer: wallet.address,
+				usdc,
+				amount: 12000000n,
+				feeAmount: 120000n,
+				validUntil,
+			});
 			return {
-				scheme: "EVM_CARD_V2_EIP712",
-				messageLayout: "DIRECT_PAYMENT_V2",
+				scheme: "EVM_CARD_INTENT_EIP712",
+				messageLayout: "CARD_INTENT_V1",
+				paymentKind: "DIRECT",
 				intentId,
 				chainId: String(chainId),
 				contractAddress: proxy,
@@ -155,7 +155,6 @@ describe("ZebecCardClient", () => {
 				usdcAddress: usdc,
 				amountRaw: "12000000",
 				feeAmountRaw: "120000",
-				nonce: "0",
 				signatureData: { validUntil: String(validUntil), signature },
 			};
 		}
@@ -177,14 +176,15 @@ describe("ZebecCardClient", () => {
 				},
 			};
 			ZebecCard__factory.connect = (_address, runner) => ({
-				cardConfig: async () => ({
+				cardConfigV2: async () => ({
 					usdcAddress: usdc,
-					minCardAmount: 1n,
-					maxCardAmount: 10n ** 12n,
+					revenueVault: wallet.address,
+					cardVault: wallet.address,
+					feeSigner: authority.address,
+					paused: false,
 				}),
-				nonces: async () => 0n,
-				admin: async () => authority.address,
-				buyCardDirectV2: async () => runner.sendTransaction({ to: proxy }),
+				cardIntentPurchases: async () => ({ amount: 0n, purchasedAt: 0n }),
+				executeCardIntent: async () => runner.sendTransaction({ to: proxy }),
 			});
 			ERC20__factory.connect = () => ({
 				balanceOf: async () => 10n ** 12n,
@@ -256,6 +256,7 @@ describe("ZebecCardClient", () => {
 		it("rejects quotes that differ from the request before signing", async () => {
 			for (const patch of [
 				{ tokenAmountAtomic: "12000001" },
+				{ payment: { method: "fee-authorization", chain: "BASE" } },
 				{ programId: "silver-intl" },
 				{ cardId: "someone-else" },
 			]) {
@@ -263,6 +264,16 @@ describe("ZebecCardClient", () => {
 				await assert.rejects(client.createCard(payment), { name: "ValidationError" });
 			}
 			assert.equal(api.count("POST intent"), 0);
+		});
+
+		it("rejects a substituted quote before requesting a payment", async () => {
+			api.on["POST intent"] = async (normal) => {
+				const body = await (await normal()).json();
+				body.intent.quote.quoteId = "different";
+				return reply(201, body);
+			};
+			await assert.rejects(client.createCard(payment), /does not match the accepted quote/);
+			assert.equal(sent, 0);
 		});
 
 		it("rejects an authorization above the approved amount", async () => {
@@ -414,8 +425,8 @@ describe("ZebecCardClient", () => {
 				const contract = card.parseTransaction({ data }) ? card : erc20;
 				const { fragment, name } = contract.parseTransaction({ data });
 				const known = {
-					nonces: [0n],
-					admin: [authority.address],
+					cardConfigV2: [usdc, wallet.address, wallet.address, authority.address, false],
+					cardIntentPurchases: [0n, 0n],
 					balanceOf: [10n ** 12n],
 					allowance: [10n ** 12n],
 				};
@@ -447,15 +458,14 @@ describe("ZebecCardClient", () => {
 			try {
 				const realPayer = evmPayer(wallet.connect(provider));
 				const events = [];
+				const intentId = "00000000-0000-4000-8000-000000000001";
 				const pay = async () =>
 					realPayer.pay(
 						{
-							intentId: "intent",
+							intentId,
 							status: "PENDING",
-							cardProgram: "carbon-intl",
-							feeAuthorization: await authorize("intent"),
+							feeAuthorization: await authorize(intentId),
 						},
-						async () => ({ email: "holder@example.org" }),
 						{
 							starting: async () => events.push("starting"),
 							notSent: async () => events.push("notSent"),
@@ -464,7 +474,7 @@ describe("ZebecCardClient", () => {
 					);
 				const submitted = await pay();
 				assert.equal(submitted.txHash, rawTransactions[0].hash);
-				assert.equal(card.parseTransaction(rawTransactions[0]).name, "buyCardDirectV2");
+				assert.equal(card.parseTransaction(rawTransactions[0]).name, "executeCardIntent");
 				assert.deepEqual(events.splice(0), ["starting", submitted.txHash]);
 
 				revert = true;
@@ -488,81 +498,83 @@ describe("ZebecCardClient", () => {
 
 	describe("with a Solana wallet", () => {
 		const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
-		const buyerBytes = publicKey.export({ format: "der", type: "spki" }).subarray(-32);
-		const buyer = ethers.encodeBase58(buyerBytes);
-		const usdcBytes = crypto.randomBytes(32);
-		const usdc = ethers.encodeBase58(usdcBytes);
-		const u64 = (value) => {
-			const buffer = Buffer.alloc(8);
-			buffer.writeBigUInt64LE(BigInt(value));
-			return buffer;
-		};
+		const buyer = Keypair.fromSeed(
+			privateKey.export({ format: "der", type: "pkcs8" }).subarray(-32),
+		);
+		const usdc = Keypair.generate().publicKey;
 		let broadcasts, executeError, status, live;
 
-		beforeEach(() => {
+		beforeEach(async () => {
 			broadcasts = 0;
 			executeError = undefined;
 			status = { confirmationStatus: "finalized", err: null };
 			live = true;
 			api = fakeApi({
 				chain: "SOLANA",
-				token: usdc,
+				token: usdc.toBase58(),
 				authorize: async (intentId) => ({
 					intentId,
-					nextCardCounter: "42",
-					signatureData: {
-						messageBase64: Buffer.concat([
-							buyerBytes,
-							crypto
-								.createHash("sha256")
-								.update(Buffer.concat([usdcBytes, u64(12000000)]))
-								.digest(),
-							u64(120000),
-							crypto.randomBytes(32),
-							u64(Math.floor(Date.now() / 1000) + 300),
-						]).toString("base64"),
-						signatureBase64: crypto.randomBytes(64).toString("base64"),
-					},
+					paymentKind: "DIRECT",
+					signatureData: authorizeSolana({
+						user: buyer.publicKey,
+						intentId,
+						data: Buffer.concat([usdc.toBuffer(), u64(12000000)]),
+					}),
 				}),
+			});
+			const configData = await encodeConfig({
+				usdcMint: usdc,
+				revenueVault: Keypair.generate().publicKey,
+				cardVault: Keypair.generate().publicKey,
+				feeSigner: Keypair.generate().publicKey,
+				paused: false,
 			});
 			connect(
 				solanaPayer({
+					network: "devnet",
 					pollIntervalMs: 1,
 					timeoutMs: 50,
 					connection: {
+						getLatestBlockhash: async () => ({
+							blockhash: blockhash(),
+							lastValidBlockHeight: 100,
+						}),
+						getAccountInfoAndContext: async (address) => {
+							assert.ok(address.equals(deriveConfigPda()));
+							return { context: { slot: 1 }, value: accountInfo(configData) };
+						},
+						sendRawTransaction: async (raw) => {
+							broadcasts++;
+							if (executeError) throw executeError;
+							const transaction = VersionedTransaction.deserialize(raw);
+							return ethers.encodeBase58(transaction.signatures[0]);
+						},
+						confirmTransaction: async () => ({ value: { err: null } }),
 						isBlockhashValid: async () => ({ value: live }),
 						getSignatureStatuses: async () => ({ value: [status] }),
 					},
 					wallet: {
-						publicKey: { toBase58: () => buyer },
+						publicKey: buyer.publicKey,
 						signMessage: async (message) => crypto.sign(null, message, privateKey),
-						signTransaction: async (transaction) => ({
-							...transaction,
-							signatures: [crypto.randomBytes(64)],
-						}),
+						signTransaction: async (transaction) => {
+							transaction.sign([buyer]);
+							return transaction;
+						},
+						signAllTransactions: async (transactions) => {
+							for (const transaction of transactions) transaction.sign([buyer]);
+							return transactions;
+						},
 					},
-					createCardService: (wallet) => ({
-						network: "devnet",
-						provider: { wallet },
-						getNextCardIndex: async () => 42n,
-						getCardConfigInfo: async () => ({ usdcMint: usdc }),
-						buyCarbonCardV2: async () => ({
-							execute: async () => {
-								const signed = await wallet.signTransaction({
-									message: { recentBlockhash: "blockhash" },
-								});
-								broadcasts++;
-								if (executeError) throw executeError;
-								return ethers.encodeBase58(signed.signatures[0]);
-							},
-						}),
-					}),
 				}),
 			);
-			payment = { programId: "carbon-intl", sourceToken: usdc, sourceAmount: "12" };
+			payment = {
+				programId: "carbon-intl",
+				sourceToken: usdc.toBase58(),
+				sourceAmount: "12",
+			};
 		});
 
-		it("creates a card and confirms with the purchase counter", async () => {
+		it("creates a card and confirms with only the transaction hash", async () => {
 			const order = await client.createCard(payment);
 			const reservation = api.calls.find(({ route }) => route === "POST intent");
 			assert.ok(
@@ -574,7 +586,7 @@ describe("ZebecCardClient", () => {
 				),
 			);
 			const confirmation = api.calls.find(({ route }) => route === "POST confirm");
-			assert.deepEqual(confirmation.body, { txHash: order.txHash, purchaseCounter: 42 });
+			assert.deepEqual(confirmation.body, { txHash: order.txHash });
 		});
 
 		it("does not broadcast if the signature cannot be saved", async () => {

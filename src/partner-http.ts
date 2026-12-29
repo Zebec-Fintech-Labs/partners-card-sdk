@@ -1,4 +1,4 @@
-import { PartnerApiError, ValidationError } from "./errors";
+import { PartnerApiError, ValidationError } from "./errors.js";
 
 export interface PartnerRequestOptions {
 	method?: string;

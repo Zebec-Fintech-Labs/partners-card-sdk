@@ -1,13 +1,21 @@
+import { AnchorProvider } from "@coral-xyz/anchor";
+import { Connection, Transaction, VersionedTransaction } from "@solana/web3.js";
 import { ethers } from "ethers";
 
-import { SupportedEvmChain, parseSupportedChain } from "./chains";
-import { PartnerIntent } from "./partner-api-client";
-import { EvmCardPurchase, EvmCardServiceOptions, ZebecCardEvmService } from "./services";
-import { SolanaCardPurchase, SolanaCardService, ZebecCardSolanaService } from "./solana-services";
+import { SupportedEvmChain, parseSupportedChain } from "./chains.js";
+import { PartnerIntent } from "./partner-api-client.js";
+import { EvmCardPurchase, EvmCardServiceOptions, ZebecCardEvmService } from "./services.js";
+import {
+	AnchorWallet,
+	type ApproveSwapInstructions,
+	SolanaCardPurchase,
+	SolanaNetwork,
+	ZebecCardSolanaService,
+} from "./solana-services.js";
 
 export interface SubmittedPayment {
 	txHash: string;
-	/** Solana purchase index, needed to confirm the intent. */
+	/** Legacy Solana purchase index. Unified intents confirm with only the transaction hash. */
 	purchaseCounter?: number;
 	/** Solana blockhash, used to tell a dropped transaction from a slow one. */
 	blockhash?: string;
@@ -37,11 +45,7 @@ export interface CardPayer {
 	/** Signs the quote's message in the encoding the Partner API expects. */
 	signMessage(message: string): Promise<string>;
 	/** Rejects only if no transaction was submitted, or if its outcome was left as `starting`. */
-	pay(
-		intent: PartnerIntent,
-		getProfile: () => Promise<{ email: string }>,
-		recorder: PaymentRecorder,
-	): Promise<SubmittedPayment>;
+	pay(intent: PartnerIntent, recorder: PaymentRecorder): Promise<SubmittedPayment>;
 	/** Rejects when the outcome is still undecided. */
 	waitForPayment(payment: SubmittedPayment): Promise<"confirmed" | "failed">;
 }
@@ -115,11 +119,10 @@ export function evmPayer(signer: ethers.Signer, options: EvmPayerOptions = {}): 
 		},
 		isSameToken: (a, b) => a.toLowerCase() === b.toLowerCase(),
 		signMessage: (message) => signer.signMessage(message),
-		async pay(intent, getProfile, recorder) {
+		async pay(intent, recorder) {
 			const purchase = intent as EvmCardPurchase["intent"];
 			const contract = purchase.feeAuthorization?.contractAddress ?? "";
 			const service = new ZebecCardEvmService(trackCardCall(signer, contract, recorder), {
-				getProfile,
 				resolveSwapRoute: options.resolveSwapRoute,
 			});
 			const transaction = await service.purchaseCard({
@@ -144,59 +147,40 @@ export function evmPayer(signer: ethers.Signer, options: EvmPayerOptions = {}): 
 }
 
 /** The wallet methods used here, as exposed by Solana wallet adapters. */
-export interface SolanaPayerWallet<PublicKey extends { toBase58(): string }> {
-	publicKey: PublicKey;
-	// Loosely typed so web3.js stays optional.
-	signTransaction(transaction: any): Promise<any>;
+export interface SolanaPayerWallet extends AnchorWallet {
 	signMessage(message: Uint8Array): Promise<Uint8Array>;
 }
 
-/** Wallet handed to `createCardService`. Compatible with the companion SDK's `AnchorWallet`. */
-export interface TrackedSolanaWallet<PublicKey> {
-	publicKey: PublicKey;
-	signTransaction<T>(transaction: T): Promise<T>;
-	signAllTransactions<T>(transactions: T[]): Promise<T[]>;
-}
-
-/** The parts of a web3.js `Connection` used to settle payments. */
-export interface SolanaPayerConnection {
-	isBlockhashValid(
-		blockhash: string,
-		config: { commitment: "finalized" },
-	): Promise<{ value: boolean }>;
-	getSignatureStatuses(
-		signatures: string[],
-		config: { searchTransactionHistory: boolean },
-	): Promise<{ value: ({ confirmationStatus?: string; err: unknown } | null)[] }>;
-}
-
-export interface SolanaPayerOptions<PublicKey extends { toBase58(): string }> {
-	wallet: SolanaPayerWallet<PublicKey>;
-	connection: SolanaPayerConnection;
-	/** Must build the companion `ZebecCardV2Service` with the wallet it is given. */
-	createCardService(wallet: TrackedSolanaWallet<PublicKey>): SolanaCardService;
+export interface SolanaPayerOptions {
+	wallet: SolanaPayerWallet;
+	connection: Connection;
+	network: SolanaNetwork;
+	approveSwapInstructions?: ApproveSwapInstructions;
 	/** How long to wait for finalization. Defaults to 5 minutes. */
 	timeoutMs?: number;
 	/** Delay between status checks. Defaults to 3 seconds. */
 	pollIntervalMs?: number;
 }
 
-/** Pays card orders with a Solana wallet and `@zebec-network/zebec-card-v2-sdk`. */
-export function solanaPayer<PublicKey extends { toBase58(): string }>({
+/** Pays card orders with a Solana wallet and the bundled Zebec Instant Card IDL. */
+export function solanaPayer({
 	wallet,
 	connection,
-	createCardService,
+	network,
+	approveSwapInstructions,
 	timeoutMs = 5 * 60_000,
 	pollIntervalMs = 3000,
-}: SolanaPayerOptions<PublicKey>): CardPayer {
+}: SolanaPayerOptions): CardPayer {
 	const address = wallet.publicKey.toBase58();
 	let onSigned: ((transaction: unknown) => Promise<void>) | undefined;
-	const signTransaction = async <T>(transaction: T): Promise<T> => {
+	const signTransaction = async <T extends Transaction | VersionedTransaction>(
+		transaction: T,
+	): Promise<T> => {
 		const signed = await wallet.signTransaction(transaction);
 		await onSigned?.(signed);
 		return signed;
 	};
-	const cardService = createCardService({
+	const trackedWallet: AnchorWallet = {
 		publicKey: wallet.publicKey,
 		signTransaction,
 		async signAllTransactions(transactions) {
@@ -204,18 +188,27 @@ export function solanaPayer<PublicKey extends { toBase58(): string }>({
 			for (const transaction of transactions) signed.push(await signTransaction(transaction));
 			return signed;
 		},
+	};
+	const provider = new AnchorProvider(connection, trackedWallet, {
+		commitment: "confirmed",
 	});
+	const solanaService = new ZebecCardSolanaService(
+		provider,
+		network,
+		undefined,
+		approveSwapInstructions,
+	);
 
 	return {
 		async getAccount() {
-			return { id: `solana:${cardService.network}`, address, sourceChain: "SOLANA" };
+			return { id: `solana:${network}`, address, sourceChain: "SOLANA" };
 		},
 		isSameToken: (a, b) => a === b,
 		async signMessage(message) {
 			const signature = await wallet.signMessage(new TextEncoder().encode(message));
 			return ethers.encodeBase64(signature);
 		},
-		async pay(intent, getProfile, recorder) {
+		async pay(intent, recorder) {
 			if (onSigned) throw new Error("Another payment is in progress on this wallet");
 			const purchase = intent as SolanaCardPurchase["intent"];
 			let payment: SubmittedPayment | undefined;
@@ -230,24 +223,20 @@ export function solanaPayer<PublicKey extends { toBase58(): string }>({
 					throw new Error("The wallet did not sign the card payment");
 				const signed = {
 					txHash: ethers.encodeBase58(signature),
-					purchaseCounter: Number(purchase.feeAuthorization?.nextCardCounter),
 					blockhash: message.recentBlockhash,
 				};
 				await recorder.submitted(signed);
 				payment = signed;
 			};
 			try {
-				await new ZebecCardSolanaService(cardService, { getProfile }).purchaseCard({
-					intent: purchase,
-				});
+				await solanaService.purchaseCard({ intent: purchase });
 			} catch (error) {
 				// Once signed, only the chain can tell whether the payment landed.
 				if (!payment) throw error;
 			} finally {
 				onSigned = undefined;
 			}
-			if (!payment)
-				throw new Error("createCardService must use the wallet it is given to sign transactions");
+			if (!payment) throw new Error("The Solana provider must use its wallet to sign transactions");
 			return payment;
 		},
 		async waitForPayment({ txHash, blockhash }) {

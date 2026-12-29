@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const { createPrivateKey, sign } = require("node:crypto");
 const { setTimeout: delay } = require("node:timers/promises");
 const { Connection, Keypair, PublicKey } = require("@solana/web3.js");
-const { createAnchorProvider, ZebecCardV2Service } = require("@zebec-network/zebec-card-v2-sdk");
+const { AnchorProvider } = require("@coral-xyz/anchor");
 const { ethers } = require("ethers");
 const { ZebecCardSolanaService } = require("../dist");
 const {
@@ -30,7 +30,6 @@ function loadConfig() {
 		/** Optional: resume a pending intent from a run that predates the local attempt file. */
 		intentId: env("SOLANA_PARTNER_INTENT_ID") || "",
 		sourceChain: "SOLANA",
-		/** The companion SDK recognizes devnet by the RPC URL, so it must contain "devnet". */
 		rpcUrl: env("SOLANA_RPC_URL") || "https://api.devnet.solana.com",
 		privateKey: requiredEnv("SOLANA_PRIVATE_KEY"),
 	};
@@ -55,7 +54,7 @@ async function settle(connection, signature, blockhash) {
 	throw new Error(`Timed out waiting for transaction ${signature}; rerun to resume it`);
 }
 
-async function solanaChain({ session, keypair, connection, config }) {
+async function solanaChain({ keypair, connection, config }) {
 	const address = keypair.publicKey.toBase58();
 	const signingKey = createPrivateKey({
 		key: Buffer.concat([PKCS8_ED25519_PREFIX, keypair.secretKey.subarray(0, 32)]),
@@ -68,22 +67,22 @@ async function solanaChain({ session, keypair, connection, config }) {
 		onSigned(transaction);
 		return transaction;
 	};
-	const cardService = ZebecCardV2Service.create(
-		createAnchorProvider(
-			connection,
-			{
-				publicKey: keypair.publicKey,
-				signTransaction,
-				signAllTransactions: (transactions) => Promise.all(transactions.map(signTransaction)),
-			},
-			{ commitment: "confirmed" },
-		),
-		"devnet",
+	const provider = new AnchorProvider(
+		connection,
+		{
+			publicKey: keypair.publicKey,
+			signTransaction,
+			signAllTransactions: (transactions) => Promise.all(transactions.map(signTransaction)),
+		},
+		{ commitment: "confirmed" },
 	);
-	const usdc = new PublicKey((await cardService.getCardConfigInfo()).usdcMint).toBase58();
-	const service = new ZebecCardSolanaService(cardService, {
-		getProfile: () => session.getProfile(),
-	});
+	const service = new ZebecCardSolanaService(provider, "devnet");
+	const [configPda] = PublicKey.findProgramAddressSync(
+		[Buffer.from("card_config_v2")],
+		new PublicKey("zCNFkvPNsC72zcFZQ6R2ogGpN8BPE124y4bAJhCD2QC"),
+	);
+	const { usdcMint } = await service.program.account.cardConfigV2.fetch(configPda);
+	const usdc = usdcMint.toBase58();
 
 	return {
 		id: "solana-devnet",
@@ -117,13 +116,11 @@ async function solanaChain({ session, keypair, connection, config }) {
 				save({
 					txHash: signedHash,
 					blockhash: transaction.message.recentBlockhash,
-					purchaseCounter: Number(intent.feeAuthorization.nextCardCounter),
 				});
 			};
 			try {
 				const result = await service.purchaseCard({ intent });
 				assert.equal(result.signature, signedHash, "Returned signature was not the signed one");
-				assert.equal(result.purchaseCounter, Number(intent.feeAuthorization.nextCardCounter));
 			} catch (error) {
 				if (!signedHash || error.code === "ERR_ASSERTION") throw error;
 				console.log(`Checking transaction ${signedHash} on-chain after: ${error.message}`);
@@ -135,8 +132,7 @@ async function solanaChain({ session, keypair, connection, config }) {
 			const outcome = await settle(connection, txHash, blockhash);
 			console.log(`Transaction ${txHash} is ${outcome}`);
 			if (outcome !== "finalized") return undefined;
-			assert.ok(purchaseCounter, `No saved purchase counter for transaction ${txHash}`);
-			return { txHash, purchaseCounter };
+			return { txHash, ...(purchaseCounter !== undefined && { purchaseCounter }) };
 		},
 	};
 }
@@ -152,7 +148,7 @@ describe("Solana live sandbox integration", () => {
 			"Live Solana tests only run on devnet",
 		);
 		const { session, token } = await signIn(config);
-		const chain = await solanaChain({ session, keypair, connection, config });
+		const chain = await solanaChain({ keypair, connection, config });
 		await issueOrReload({ session, token, chain, config });
 	});
 });

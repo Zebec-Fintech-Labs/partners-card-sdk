@@ -1,14 +1,36 @@
+import { AnchorProvider, BN, Program } from "@coral-xyz/anchor";
+import {
+	AccountMeta,
+	AddressLookupTableAccount,
+	ComputeBudgetProgram,
+	Ed25519Program,
+	PublicKey,
+	Transaction,
+	TransactionInstruction,
+	TransactionMessage,
+	VersionedTransaction,
+} from "@solana/web3.js";
 import crypto from "crypto";
-import { ethers } from "ethers";
 
-import { SwapQuoteUnavailableError } from "./errors";
-import { contractTypeForProgram, programIdFor } from "./programs";
+import { ZEBEC_INSTANT_CARD_IDL } from "./artifacts/index.js";
+import type { ZebecInstantCard } from "./artifacts/index.js";
+import { SwapQuoteUnavailableError } from "./errors.js";
+
+export type SolanaNetwork = "mainnet-beta" | "devnet";
+export type SolanaCardProgram = Program<ZebecInstantCard>;
+
+/** Structural wallet accepted by `AnchorProvider`, without depending on Anchor's wallet class. */
+export interface AnchorWallet {
+	publicKey: PublicKey;
+	signTransaction<T extends Transaction | VersionedTransaction>(transaction: T): Promise<T>;
+	signAllTransactions<T extends Transaction | VersionedTransaction>(
+		transactions: T[],
+	): Promise<T[]>;
+}
 
 /** Solana fields consumed from a pending Partner API order intent. */
 export interface SolanaFeeAuthorization {
 	intentId?: string;
-	/** Global purchase index bound to the signature. Confirm the intent with the same value. */
-	nextCardCounter: string | number;
 	signatureData: { messageBase64: string; signatureBase64: string };
 	paymentKind?: string;
 	/** Backend-built Jupiter transaction. The signature covers its exact swap instruction. */
@@ -26,67 +48,59 @@ export interface SolanaCardPurchase {
 	intent: {
 		intentId: string;
 		status: string;
-		/** Program ID, when the response includes it at the top level. */
-		cardProgram?: string;
 		/** The accepted quote. Its token amount is in base units. */
 		quote?: {
-			programId?: string;
-			/** Card being reloaded. Absent when issuing a new card. */
-			cardId?: string;
 			amount: { currencyCode: string };
 			payment: { chain: string; network: string; tokenAddress: string };
 			tokenAmountAtomic: string;
-			signingMessage?: string;
 		};
 		feeAuthorization?: SolanaFeeAuthorization;
 	};
 }
 
-export interface SolanaCardServiceOptions {
-	/** Read the profile with the same delegated Partner API session used to create the intent. */
-	getProfile(): Promise<{ email: string }>;
-}
-
-type SolanaPayload = { execute(options?: unknown): Promise<string> };
-
-/**
- * The parts of `ZebecCardV2Service` (zebec-card-v2-sdk 3.0.3 or later) used here.
- * Structural, so the companion Solana SDK stays optional.
- */
-export type SolanaCardService = {
-	network: "mainnet-beta" | "devnet";
-	provider: {
-		publicKey?: { toBase58(): string };
-		wallet?: { publicKey?: { toBase58(): string } };
-	};
-	getNextCardIndex(): Promise<bigint>;
-	getCardConfigInfo(): Promise<{ usdcMint: string | { toBase58(): string } }>;
-	buySilverCardV2(params: Record<string, unknown>): Promise<SolanaPayload>;
-	buyCarbonCardV2(params: Record<string, unknown>): Promise<SolanaPayload>;
-};
-
-const WSOL_MINT = "So11111111111111111111111111111111111111112";
-const USDC_DECIMALS = 6;
+const CONFIG_PROGRAM_ID = new PublicKey("zCNFkvPNsC72zcFZQ6R2ogGpN8BPE124y4bAJhCD2QC");
+const JUPITER_PROGRAM_ID = new PublicKey("JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4");
 // user (32) | data hash (32) | fee (u64) | purchase PDA (32) | valid until (i64), little-endian
 const SIGNED_MESSAGE_SIZE = 112;
 
-const publicKeyBytes = (address: string) =>
-	Buffer.from(ethers.getBytes(ethers.toBeHex(ethers.decodeBase58(address), 32)));
+/** Review setup and cleanup instructions not covered by the fee signature. */
+export type ApproveSwapInstructions = (instructions: {
+	before: readonly TransactionInstruction[];
+	after: readonly TransactionInstruction[];
+}) => boolean | Promise<boolean>;
 
-/** Pays pending Solana intents using their backend-signed fee authorization. */
+interface SwapInstruction {
+	data: Buffer;
+	keys: AccountMeta[];
+	before: TransactionInstruction[];
+	after: TransactionInstruction[];
+	lookupTables: AddressLookupTableAccount[];
+}
+
+function decodeIntentId(intentId: string): Buffer {
+	if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(intentId))
+		throw new Error("Solana card intent ID must be a UUID");
+	return Buffer.from(intentId.replaceAll("-", ""), "hex");
+}
+
+/** Pays pending Solana intents with the unified execute_card_intent instruction. */
 export class ZebecCardSolanaService {
+	readonly program: SolanaCardProgram;
+
 	constructor(
-		readonly cardService: SolanaCardService,
-		private readonly options: SolanaCardServiceOptions,
-	) {}
+		readonly provider: AnchorProvider,
+		readonly network: SolanaNetwork,
+		program?: SolanaCardProgram,
+		private readonly approveSwapInstructions?: ApproveSwapInstructions,
+	) {
+		this.program = program ?? new Program<ZebecInstantCard>(ZEBEC_INSTANT_CARD_IDL, provider);
+	}
 
 	/**
-	 * Resolves once the payment is finalized. Confirm the intent with both returned values.
-	 * A rejection after wallet approval is ambiguous: check the chain before paying again.
+	 * Resolves once the payment is finalized. A rejection after wallet approval is ambiguous:
+	 * check the chain before paying again.
 	 */
-	async purchaseCard({
-		intent,
-	}: SolanaCardPurchase): Promise<{ signature: string; purchaseCounter: number }> {
+	async purchaseCard({ intent }: SolanaCardPurchase): Promise<{ signature: string }> {
 		const auth = intent.feeAuthorization;
 		if (
 			intent.status !== "PENDING" ||
@@ -96,24 +110,20 @@ export class ZebecCardSolanaService {
 			throw new Error("Expected a pending intent with its Solana fee authorization");
 		const quote = intent.quote;
 		if (!quote) throw new Error("Partner intent is missing its accepted quote");
-		const cardType = contractTypeForProgram(programIdFor(intent));
-		const reload = Boolean(quote.cardId);
-		if (!reload && /^Action: reload$/m.test(quote.signingMessage ?? ""))
-			throw new Error("Reload intent is missing its card ID");
-		if (reload && cardType !== "reloadable") throw new Error("Silver cards cannot be reloaded");
 
-		const { provider, network } = this.cardService;
-		const buyer = (provider.publicKey ?? provider.wallet?.publicKey)?.toBase58();
-		if (!buyer) throw new Error("A connected Solana wallet is required");
-		const quoteNetwork = network === "mainnet-beta" ? "MAINNET" : "TESTNET";
-		if (quote.payment?.chain !== "SOLANA" || quote.payment.network !== quoteNetwork)
+		const user = this.provider.publicKey;
+		if (!user) throw new Error("A connected Solana wallet is required");
+		if (
+			quote.payment?.chain !== "SOLANA" ||
+			quote.payment.network !== (this.network === "mainnet-beta" ? "MAINNET" : "TESTNET")
+		)
 			throw new Error("Partner quote does not match the Solana network");
 
 		const message = Buffer.from(auth.signatureData.messageBase64, "base64");
 		const signature = Buffer.from(auth.signatureData.signatureBase64, "base64");
 		if (message.length !== SIGNED_MESSAGE_SIZE || signature.length !== 64)
 			throw new Error("Unsupported Solana fee authorization layout");
-		if (!message.subarray(0, 32).equals(publicKeyBytes(buyer)))
+		if (!message.subarray(0, 32).equals(user.toBuffer()))
 			throw new Error("Fee authorization does not match the connected wallet");
 		const validUntil = message.readBigInt64LE(104);
 		const assertFresh = () => {
@@ -122,77 +132,151 @@ export class ZebecCardSolanaService {
 		};
 		assertFresh();
 
-		const purchaseCounter = Number(auth.nextCardCounter);
-		if (!Number.isSafeInteger(purchaseCounter) || purchaseCounter <= 0)
-			throw new Error("Invalid card purchase counter");
-		const amount = BigInt(quote.tokenAmountAtomic);
-		const config = await this.cardService.getCardConfigInfo();
-		const usdc = typeof config.usdcMint === "string" ? config.usdcMint : config.usdcMint.toBase58();
-		const sourceMint = quote.payment.tokenAddress;
+		const intentId = decodeIntentId(intent.intentId);
+		const [cardPurchasePda] = PublicKey.findProgramAddressSync(
+			[Buffer.from("user_card_intent"), user.toBuffer(), intentId],
+			this.program.programId,
+		);
+		if (!message.subarray(72, 104).equals(cardPurchasePda.toBuffer()))
+			throw new Error("Fee authorization does not match the intent purchase account");
+		const feeAmount = message.readBigUInt64LE(64);
 
-		let payment: Record<string, unknown>;
-		if (sourceMint === usdc) {
-			if (auth.paymentKind === "SWAP" || auth.swapTransactionBase64)
+		const [cardConfigV2] = PublicKey.findProgramAddressSync(
+			[Buffer.from("card_config_v2")],
+			CONFIG_PROGRAM_ID,
+		);
+		const config = await this.program.account.cardConfigV2.fetch(cardConfigV2, "confirmed");
+		if (config.paused) throw new Error("Solana card purchases are paused");
+		const usdc = config.usdcMint;
+		const sourceMint = quote.payment.tokenAddress;
+		const direct = sourceMint === usdc.toBase58();
+		const expectedKind = direct ? "DIRECT" : "SWAP";
+		if (auth.paymentKind && auth.paymentKind.toUpperCase() !== expectedKind)
+			throw new Error("Payment authorization does not match the quoted payment token");
+
+		let amount = 0n;
+		let swap: SwapInstruction | undefined;
+		let dataHash: Buffer;
+		if (direct) {
+			if (auth.swapTransactionBase64)
 				throw new Error("Swap authorization does not match the direct USDC quote");
-			if (amount <= message.readBigUInt64LE(64)) throw new Error("Invalid payment amount");
+			amount = BigInt(quote.tokenAmountAtomic);
+			if (amount <= feeAmount) throw new Error("Invalid payment amount");
 			const amountBytes = Buffer.alloc(8);
 			amountBytes.writeBigUInt64LE(amount);
-			const dataHash = crypto
-				.createHash("sha256")
-				.update(publicKeyBytes(usdc))
-				.update(amountBytes)
-				.digest();
-			if (!message.subarray(32, 64).equals(dataHash))
-				throw new Error("Fee authorization does not match the quoted USDC amount");
-			payment = {
-				amount: ethers.formatUnits(amount, USDC_DECIMALS),
-				inputMintAddress: usdc,
-				outputMintAddress: usdc,
-			};
+			dataHash = crypto.createHash("sha256").update(usdc.toBuffer()).update(amountBytes).digest();
 		} else {
-			const swap = auth.quoteResponse;
-			if (!auth.swapTransactionBase64 || !swap) throw new SwapQuoteUnavailableError();
+			const route = auth.quoteResponse;
+			if (!auth.swapTransactionBase64 || !route) throw new SwapQuoteUnavailableError();
 			if (
-				swap.inputMint !== sourceMint ||
-				swap.outputMint !== usdc ||
-				amount <= 0n ||
-				BigInt(swap.inAmount) !== amount
+				route.inputMint !== sourceMint ||
+				route.outputMint !== usdc.toBase58() ||
+				BigInt(route.inAmount) !== BigInt(quote.tokenAmountAtomic) ||
+				BigInt(route.inAmount) <= 0n
 			)
 				throw new Error("Swap route does not match the quoted tokens or amount");
-			payment = {
-				quoteInfo: swap,
-				swapTransactionBytes: Buffer.from(auth.swapTransactionBase64, "base64"),
-				wrapAndUnwrapWsol: sourceMint === WSOL_MINT,
-			};
+			swap = await this.readSwapTransaction(auth.swapTransactionBase64, user);
+			dataHash = crypto.createHash("sha256").update(swap.data).digest();
+		}
+		if (!message.subarray(32, 64).equals(dataHash))
+			throw new Error("Fee authorization does not match the payment instruction");
+
+		if (swap) {
+			const { before, after } = swap;
+			// A unit limit alone cannot transfer assets or set a priority fee.
+			const needsReview = [...before, ...after].some(
+				(ix) =>
+					!ix.programId.equals(ComputeBudgetProgram.programId) ||
+					ix.keys.length !== 0 ||
+					ix.data.length !== 5 ||
+					ix.data[0] !== 2,
+			);
+			if (needsReview && (await this.approveSwapInstructions?.({ before, after })) !== true)
+				throw new Error("Unapproved swap setup or cleanup instructions");
 		}
 
-		const profile = await this.options.getProfile();
-		if (typeof profile?.email !== "string" || !/^[^\s@]+@[^\s@]+$/.test(profile.email))
-			throw new Error("Partner profile is missing a valid cardholder email");
-		// The counter is shared by all buyers, so read it as late as possible.
-		if ((await this.cardService.getNextCardIndex()) !== BigInt(purchaseCounter))
-			throw new Error(
-				"Card purchase counter has changed; check whether this intent was already paid before requesting a new authorization",
-			);
-
-		const params = {
-			...payment,
-			userAddress: buyer,
-			nextCardCounter: BigInt(purchaseCounter),
-			emailHash: crypto.createHash("sha256").update(profile.email).digest(),
-			currency: quote.amount.currencyCode,
-			validUntil,
-			signatureData: { message, signature },
-		};
-		const payload =
-			cardType === "reloadable"
-				? await this.cardService.buyCarbonCardV2({ ...params, reloadCardId: quote.cardId ?? "" })
-				: await this.cardService.buySilverCardV2(params);
+		const { getAssociatedTokenAddressSync } = await import("@solana/spl-token");
+		const executeInstruction = await this.program.methods
+			.executeCardIntent({
+				intentId: Array.from(intentId),
+				paymentKind: direct ? { direct: {} } : { swap: {} },
+				amount: new BN(amount.toString()),
+				swapData: swap?.data ?? Buffer.alloc(0),
+				feeAmount: new BN(feeAmount.toString()),
+				validUntil: new BN(validUntil.toString()),
+			})
+			.accounts({
+				user,
+				feePayer: user,
+				usdcToken: usdc,
+				cardPurchasePda,
+				cardVault: config.cardVault,
+				cardVaultAta: getAssociatedTokenAddressSync(usdc, config.cardVault, true),
+				revenueVault: config.revenueVault,
+				revenueVaultAta: getAssociatedTokenAddressSync(usdc, config.revenueVault, true),
+			})
+			.accountsPartial({ jupiterProgram: direct ? null : JUPITER_PROGRAM_ID })
+			.remainingAccounts(swap?.keys ?? [])
+			.instruction();
+		const ed25519Instruction = Ed25519Program.createInstructionWithPublicKey({
+			publicKey: config.feeSigner.toBytes(),
+			signature,
+			message,
+		});
+		const instructions = [
+			...(swap?.before ?? []),
+			ed25519Instruction,
+			executeInstruction,
+			...(swap?.after ?? []),
+		];
+		const { blockhash, lastValidBlockHeight } =
+			await this.provider.connection.getLatestBlockhash("finalized");
+		const transaction = new VersionedTransaction(
+			new TransactionMessage({
+				payerKey: user,
+				recentBlockhash: blockhash,
+				instructions,
+			}).compileToV0Message(swap?.lookupTables ?? []),
+		);
 		assertFresh();
-		const txSignature = await payload.execute({
+		const txSignature = await this.provider.sendAndConfirm(transaction, [], {
 			commitment: "finalized",
 			preflightCommitment: "finalized",
+			blockhash: { blockhash, lastValidBlockHeight },
 		});
-		return { signature: txSignature, purchaseCounter };
+		return { signature: txSignature };
+	}
+
+	private async readSwapTransaction(serialized: string, user: PublicKey): Promise<SwapInstruction> {
+		const transaction = VersionedTransaction.deserialize(Buffer.from(serialized, "base64"));
+		if (!transaction.message.staticAccountKeys[0]?.equals(user))
+			throw new Error("Swap transaction fee payer does not match the connected wallet");
+		const lookupTables = await Promise.all(
+			transaction.message.addressTableLookups.map(async (lookup) => {
+				const info = await this.provider.connection.getAccountInfo(lookup.accountKey, "confirmed");
+				if (!info) throw new Error(`Address lookup table not found: ${lookup.accountKey}`);
+				return new AddressLookupTableAccount({
+					key: lookup.accountKey,
+					state: AddressLookupTableAccount.deserialize(info.data),
+				});
+			}),
+		);
+		const message = TransactionMessage.decompile(transaction.message, {
+			addressLookupTableAccounts: lookupTables,
+		});
+		const swapIndexes = message.instructions.flatMap((instruction, index) =>
+			instruction.programId.equals(JUPITER_PROGRAM_ID) ? [index] : [],
+		);
+		if (swapIndexes.length !== 1)
+			throw new Error("Swap transaction must contain exactly one Jupiter instruction");
+		const swapIndex = swapIndexes[0];
+		const swapInstruction = message.instructions[swapIndex];
+		return {
+			data: swapInstruction.data,
+			keys: swapInstruction.keys,
+			before: message.instructions.slice(0, swapIndex),
+			after: message.instructions.slice(swapIndex + 1),
+			lookupTables,
+		};
 	}
 }

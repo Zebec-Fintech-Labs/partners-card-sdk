@@ -158,6 +158,38 @@ describe("PartnerSession.purchaseCard", () => {
 		assert.equal(f.saved.walletArgs.swapValueWei, 1n);
 		assert.equal(f.saved.walletArgs.wrapNative, true);
 	});
+	it("accepts the unified EVM authorization", async () => {
+		const f = fixture();
+		f.intent.feeAuthorization.scheme = "EVM_CARD_INTENT_EIP712";
+		assert.deepEqual((await f.run()).payment, { txHash: "hash" });
+	});
+	it("confirms a unified Solana reload with just the finalized signature", async () => {
+		const f = fixture("solana", "reload");
+		f.input.query.buyerAddress = require("ethers").encodeBase58(Buffer.alloc(32, 1));
+		f.intent.feeAuthorization = {
+			intentId: "intent",
+			paymentKind: "DIRECT",
+			signatureData: {
+				messageBase64: Buffer.alloc(112, 1).toString("base64"),
+				signatureBase64: "signature",
+			},
+		};
+		f.input.wallet.service.purchaseCard = async () => ({ signature: "finalized" });
+		assert.deepEqual((await f.run()).payment, { txHash: "finalized" });
+	});
+	it("rejects a unified Solana authorization for a different wallet before payment", async () => {
+		const f = fixture("solana");
+		f.intent.feeAuthorization = {
+			intentId: "intent",
+			paymentKind: "DIRECT",
+			signatureData: {
+				messageBase64: Buffer.alloc(112, 1).toString("base64"),
+				signatureBase64: "signature",
+			},
+		};
+		await assert.rejects(f.run(), /Reservation does not match/);
+		assert.ok(!f.events.includes("pay"));
+	});
 	it("confirms a Solana reload with the finalized signature and purchase counter", async () => {
 		const f = fixture("solana", "reload");
 		const result = await f.run();

@@ -1,9 +1,9 @@
 const assert = require("node:assert/strict");
 const { createPrivateKey, sign } = require("node:crypto");
+const { AnchorProvider, Program } = require("@coral-xyz/anchor");
 const { Connection, Keypair, PublicKey } = require("@solana/web3.js");
-const { createAnchorProvider, ZebecCardV2Service } = require("@zebec-network/zebec-card-v2-sdk");
 const { ethers } = require("ethers");
-const { solanaPayer } = require("../dist");
+const { solanaPayer, ZEBEC_INSTANT_CARD_IDL } = require("../dist");
 const { env, issueOrReload, loadPartnerConfig, requiredEnv } = require("./helpers/cardClientOrders");
 
 const DEVNET_GENESIS_HASH = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
@@ -20,7 +20,6 @@ function parseKeypair(value) {
 function loadConfig() {
 	return {
 		...loadPartnerConfig(),
-		/** The companion SDK recognizes devnet by the RPC URL, so it must contain "devnet". */
 		rpcUrl: env("SOLANA_RPC_URL") || "https://api.devnet.solana.com",
 		privateKey: requiredEnv("SOLANA_PRIVATE_KEY"),
 	};
@@ -33,24 +32,27 @@ async function solanaWallet({ keypair, connection, config }) {
 		format: "der",
 		type: "pkcs8",
 	});
-	let cardService;
-	const payer = solanaPayer({
-		connection,
-		wallet: {
-			publicKey: keypair.publicKey,
-			signTransaction: async (transaction) => {
-				transaction.sign([keypair]);
-				return transaction;
-			},
-			signMessage: async (message) => sign(null, message, signingKey),
+	const wallet = {
+		publicKey: keypair.publicKey,
+		signTransaction: async (transaction) => {
+			transaction.sign([keypair]);
+			return transaction;
 		},
-		createCardService: (wallet) =>
-			(cardService = ZebecCardV2Service.create(
-				createAnchorProvider(connection, wallet, { commitment: "confirmed" }),
-				"devnet",
-			)),
-	});
-	const usdc = new PublicKey((await cardService.getCardConfigInfo()).usdcMint).toBase58();
+		signAllTransactions: async (transactions) => {
+			for (const transaction of transactions) transaction.sign([keypair]);
+			return transactions;
+		},
+		signMessage: async (message) => sign(null, message, signingKey),
+	};
+	const payer = solanaPayer({ connection, network: "devnet", wallet });
+	const provider = new AnchorProvider(connection, wallet, { commitment: "confirmed" });
+	const program = new Program(ZEBEC_INSTANT_CARD_IDL, provider);
+	const [configPda] = PublicKey.findProgramAddressSync(
+		[Buffer.from("card_config_v2")],
+		new PublicKey("zCNFkvPNsC72zcFZQ6R2ogGpN8BPE124y4bAJhCD2QC"),
+	);
+	const { usdcMint } = await program.account.cardConfigV2.fetch(configPda);
+	const usdc = usdcMint.toBase58();
 	return {
 		payer,
 		usdc,

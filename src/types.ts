@@ -1,5 +1,5 @@
-import { ValidationError } from "./errors";
-import { formatAmount, hasLen, isAlphaNumeric, isEmailValid } from "./utils";
+import { ValidationError } from "./errors.js";
+import { formatAmount, hasLen, isAlphaNumeric, isEmailValid } from "./utils.js";
 
 /**
  * Card type featured by zebec instant card.
