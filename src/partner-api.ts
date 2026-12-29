@@ -84,7 +84,7 @@ export interface PartnerIntent {
 
 export interface PaymentConfirmation {
 	txHash: string;
-	/** Required for Solana payments. */
+	/** Only used by legacy Solana instructions. */
 	purchaseCounter?: number;
 }
 

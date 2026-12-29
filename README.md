@@ -1,6 +1,6 @@
 # Zebec Partners Card SDK
 
-Version 2 pays a pending Silver or Carbon order intent using its backend-signed EVM fee authorization. Direct USDC purchases call `buyCardDirectV2`. Purchases that convert another token to USDC call `swapAndBuyV2`. Both calls include the signed fee and expiry.
+Version 2 pays pending Silver or Carbon order intents using backend-signed authorizations. EVM direct USDC purchases call `buyCardDirectV2`, and EVM token conversions call `swapAndBuyV2`. Solana direct and swap payments both use the unified `execute_card_intent` instruction.
 
 ## Install
 
@@ -49,20 +49,15 @@ To pay with a token other than USDC on EVM, pass `evmPayer(signer, { resolveSwap
 
 ### Pay from Solana
 
-Install `@zebec-network/zebec-card-v2-sdk` (3.0.3 or later) and build its service with the wallet passed to `createCardService`. This lets the SDK save the transaction signature before broadcast.
+Pass the Solana network and a wallet that supports both transaction and message signing. The SDK uses its bundled Anchor IDL and saves the transaction signature before broadcast.
 
 ```ts
 import { solanaPayer } from "@zebec-network/partners-card-sdk";
-import { createAnchorProvider, ZebecCardV2Service } from "@zebec-network/zebec-card-v2-sdk";
 
 const payer = solanaPayer({
 	connection,
+	network: "mainnet-beta",
 	wallet, // publicKey, signTransaction and signMessage
-	createCardService: (tracked) =>
-		ZebecCardV2Service.create(
-			createAnchorProvider(connection, tracked, { commitment: "confirmed" }),
-			"mainnet-beta",
-		),
 });
 ```
 
@@ -70,13 +65,13 @@ const payer = solanaPayer({
 
 The client saves each unfinished order in its `store`. The default `MemoryOrderStore` is lost on restart, so implement `OrderStore` (`get`, `set`, `delete`, `list`) with durable storage in production and scope it to one cardholder. Call `cards.resumePending()` at startup. It confirms orders that were already paid and never requests a payment. Repeating an interrupted `createCard` or `reloadCard` request continues the same order.
 
-| Error | Meaning | What to do |
-|---|---|---|
-| `PaymentPendingConfirmationError` | Paid, but not confirmed yet | Do not pay again. Call `resume(attemptId)` or `resumePending()` |
-| `PaymentOutcomeUnknownError` | The wallet may have sent a payment, but returned no hash | Check the wallet, then call `resume(attemptId, { txHash })`, or `discard(attemptId)` if nothing was sent |
-| `PaymentFailedError` | The transaction failed or never landed | Repeat the request |
-| `UnfinishedOrderError` | Another order is still open or in progress | Resume it, or wait for it to expire |
-| `CardOrderFailedError` | The paid order was not fulfilled | Contact support with the order ID |
+| Error                             | Meaning                                                  | What to do                                                                                               |
+| --------------------------------- | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `PaymentPendingConfirmationError` | Paid, but not confirmed yet                              | Do not pay again. Call `resume(attemptId)` or `resumePending()`                                          |
+| `PaymentOutcomeUnknownError`      | The wallet may have sent a payment, but returned no hash | Check the wallet, then call `resume(attemptId, { txHash })`, or `discard(attemptId)` if nothing was sent |
+| `PaymentFailedError`              | The transaction failed or never landed                   | Repeat the request                                                                                       |
+| `UnfinishedOrderError`            | Another order is still open or in progress               | Resume it, or wait for it to expire                                                                      |
+| `CardOrderFailedError`            | The paid order was not fulfilled                         | Contact support with the order ID                                                                        |
 
 If the wallet replaces an EVM transaction, for example to speed it up, pass the new hash to `resume`. The client blocks overlapping calls within one instance. It does not lock across tabs or processes that share a store.
 
@@ -98,7 +93,7 @@ import { ZebecCardEvmService } from "@zebec-network/partners-card-sdk";
 // Scope this client to the cardholder session that created the intent.
 const cards = new ZebecCardEvmService(signer, {
 	getProfile: () => partnerApi.getProfile(), // GET /partner/v1/profile (profile:read)
-	resolveSwapRoute: request => routingService.getExecutableRoute(request),
+	resolveSwapRoute: (request) => routingService.getExecutableRoute(request),
 });
 const tx = await cards.purchaseCard({ intent });
 
@@ -121,40 +116,35 @@ Pass `wrapNative: true` for an authorized wrapped-native source if the wallet sh
 
 ## Solana purchases
 
-`ZebecCardSolanaService` pays a pending Solana intent with the companion `@zebec-network/zebec-card-v2-sdk` (3.0.3 or later).
+`ZebecCardSolanaService` pays a pending Solana intent through the bundled Anchor IDL and its `execute_card_intent` instruction.
 
 ```ts
+import { AnchorProvider } from "@coral-xyz/anchor";
 import { ZebecCardSolanaService } from "@zebec-network/partners-card-sdk";
-import { createAnchorProvider, ZebecCardV2Service } from "@zebec-network/zebec-card-v2-sdk";
 
-const provider = createAnchorProvider(connection, wallet, { commitment: "confirmed" });
-const cards = new ZebecCardSolanaService(ZebecCardV2Service.create(provider, "mainnet-beta"), {
-	getProfile: () => partnerApi.getProfile(),
-});
-const { signature, purchaseCounter } = await cards.purchaseCard({ intent });
-const order = await partnerApi.confirm(operation, intent.intentId, {
-	txHash: signature,
-	purchaseCounter,
-});
+const provider = new AnchorProvider(connection, wallet, { commitment: "confirmed" });
+const cards = new ZebecCardSolanaService(provider, "mainnet-beta");
+const { signature } = await cards.purchaseCard({ intent });
+const order = await partnerApi.confirm(operation, intent.intentId, { txHash: signature });
 ```
 
-The intent must include its accepted `quote`. If a recovered intent omits it, merge in the quote you saved. The SDK checks the wallet, network, expiry and purchase counter. For a direct USDC payment it also checks that the signed amount matches the quote. For a swap it passes on the Jupiter transaction supplied in the authorization, because the signature covers those exact bytes.
+The intent must include its accepted `quote`. If a recovered intent omits it, merge in the quote you saved. The SDK checks the wallet, network, expiry, signed intent purchase PDA and payment instruction. It derives the config, purchase and token accounts, and places the ED25519 verification immediately before `executeCardIntent`. Direct payments use the quoted USDC amount. Swap payments use the Jupiter instruction and address lookup tables from the backend's transaction.
 
-`purchaseCard` resolves after the transaction is finalized. If it rejects after the wallet has signed, the payment may still have landed. Save the signature inside your wallet's `signTransaction` callback, before returning the signed transaction, and check it on-chain before paying again. The purchase counter is shared by all buyers, so another purchase can make an authorization stale. The SDK rejects a stale counter before asking the wallet to sign.
+`purchaseCard` resolves after the transaction is finalized. If it rejects after the wallet has signed, the payment may still have landed. Save the signature inside your wallet's `signTransaction` callback, before returning the signed transaction, and check it on-chain before paying again. Unified Solana intents are confirmed with only the transaction signature; no purchase counter is needed.
 
 ## EVM deployments
 
 The configured proxy implementation dispatchers were checked on December 9, 2026. The two selectors are `0xdecbb73d` (direct) and `0x59dbfe41` (swap). All five supported proxies reported EIP-712 domain `ZebecCard`, version `2`, the expected chain and verifying contract, and a configured signing admin.
 
-| Chain | Chain ID | Block checked | Direct and swap |
-|---|---:|---:|---|
-| Ethereum | 1 | 26592671 | Both |
-| Base | 8453 | 68147213 | Both |
-| BNB Smart Chain | 56 | 138339745 | Both |
-| Polygon | 137 | 98742875 | Both |
-| Sepolia | 11155111 | 12302228 | Both |
-| BSC Testnet | 97 | 147470917 | Awaiting proxy upgrade |
-| Polygon Amoy | 80002 | 54996992 | Neither |
+| Chain           | Chain ID | Block checked | Direct and swap        |
+| --------------- | -------: | ------------: | ---------------------- |
+| Ethereum        |        1 |      26592671 | Both                   |
+| Base            |     8453 |      68147213 | Both                   |
+| BNB Smart Chain |       56 |     138339745 | Both                   |
+| Polygon         |      137 |      98742875 | Both                   |
+| Sepolia         | 11155111 |      12302228 | Both                   |
+| BSC Testnet     |       97 |     147470917 | Awaiting proxy upgrade |
+| Polygon Amoy    |    80002 |      54996992 | Neither                |
 
 ### BSC Testnet
 
@@ -168,4 +158,4 @@ Chain 97 uses the signing backend’s registry address `0x53E1Ffb703298744670a7F
 
 Replace the EVM API-key constructor and `purchaseCardWithUsdc` with the signer and cardholder-scoped options shown above, then call `purchaseCard` with the current Partner API intent. The SDK reads the network from the wallet and verifies the fee signature against the proxy's current admin and buyer nonce before approval. It returns the submitted ethers transaction so the application can retain the hash immediately. Move legacy quote, order lookup, and submission calls into your authenticated Partner API client.
 
-On Solana, replace `new ZebecCardSolanaService(cardService, partnerApiAdapter, options)` with `new ZebecCardSolanaService(cardService, { getProfile })`. `purchaseCard` now takes `{ intent }` and pays the backend-signed authorization. It no longer submits the order: confirm the intent through your Partner API client. The `SolanaPartnerApi` adapter and the quote, program and order lookup methods are removed. The companion SDK must be version 3.0.3 or later.
+On Solana, construct `ZebecCardSolanaService` with an Anchor provider and network. `purchaseCard` takes `{ intent }` and pays the backend-signed authorization through `execute_card_intent`. It does not submit the order: confirm the intent with its transaction signature through your Partner API client. The `SolanaPartnerApi` adapter, companion card service, profile callback and purchase counter are not used.

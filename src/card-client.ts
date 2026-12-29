@@ -174,7 +174,8 @@ export class ZebecCardClient {
 
 	/**
 	 * Confirms one paid order. Supply `payment` if its hash was not captured, or if the wallet
-	 * replaced the transaction. Solana payments also need the purchase counter if it was not saved.
+	 * replaced the transaction. Legacy Solana payments also need the purchase counter if it was not
+	 * saved.
 	 */
 	async resume(attemptId: string, payment?: SubmittedPayment): Promise<CardOrder> {
 		return this.exclusive(attemptId, async () => {
