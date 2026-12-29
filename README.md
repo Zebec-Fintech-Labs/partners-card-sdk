@@ -8,7 +8,83 @@ Version 2 pays a pending Silver or Carbon order intent using its backend-signed 
 npm install @zebec-network/partners-card-sdk@^2 ethers@^6
 ```
 
-## Purchase and confirm
+## Create a card
+
+`ZebecCardClient` runs the whole purchase through the Partner API and the card contract: quote, wallet approval, reservation, payment and confirmation. It supports Silver and Carbon cards on EVM chains and Solana.
+
+Sign the cardholder in from your server. `PartnerAuth` holds your partner secret, so never use it in a browser.
+
+```ts
+import { PartnerAuth } from "@zebec-network/partners-card-sdk";
+
+const auth = new PartnerAuth({ baseUrl, keyId, secret });
+await auth.sendOtp(email);
+const { accessToken } = await auth.verifyOtp(email, code);
+```
+
+Then create the client where the wallet is, using only the cardholder's access token:
+
+```ts
+import { evmPayer, PartnerApiClient, ZebecCardClient } from "@zebec-network/partners-card-sdk";
+
+const cards = new ZebecCardClient({
+	api: new PartnerApiClient({ baseUrl, accessToken }),
+	payer: evmPayer(signer),
+	store, // durable OrderStore, see "Recover interrupted orders"
+});
+
+const programs = await cards.getPrograms();
+const order = await cards.createCard({
+	programId: programs[0].programId,
+	sourceToken: programs[0].acceptedTokens[0].sourceTokenMint,
+	sourceAmount: "50",
+	onQuote: (quote) => showPrice(quote), // optional; throw to cancel
+});
+await cards.waitForOrder(order); // resolves once the card is issued
+```
+
+Use `cards.reloadCard({ cardId, sourceToken, sourceAmount })` to add funds to an existing Carbon card. Creating a card requires a complete cardholder profile. Otherwise `createCard` rejects with `ProfileIncompleteError`, which lists the missing fields. Supply them with `api.updateProfile(fields)`.
+
+To pay with a token other than USDC on EVM, pass `evmPayer(signer, { resolveSwapRoute })`. See [Swap purchases](#swap-purchases). Solana swap routes come from the Partner API.
+
+### Pay from Solana
+
+Install `@zebec-network/zebec-card-v2-sdk` (3.0.3 or later) and build its service with the wallet passed to `createCardService`. This lets the SDK save the transaction signature before broadcast.
+
+```ts
+import { solanaPayer } from "@zebec-network/partners-card-sdk";
+import { createAnchorProvider, ZebecCardV2Service } from "@zebec-network/zebec-card-v2-sdk";
+
+const payer = solanaPayer({
+	connection,
+	wallet, // publicKey, signTransaction and signMessage
+	createCardService: (tracked) =>
+		ZebecCardV2Service.create(
+			createAnchorProvider(connection, tracked, { commitment: "confirmed" }),
+			"mainnet-beta",
+		),
+});
+```
+
+### Recover interrupted orders
+
+The client saves each unfinished order in its `store`. The default `MemoryOrderStore` is lost on restart, so implement `OrderStore` (`get`, `set`, `delete`, `list`) with durable storage in production and scope it to one cardholder. Call `cards.resumePending()` at startup. It confirms orders that were already paid and never requests a payment. Repeating an interrupted `createCard` or `reloadCard` request continues the same order.
+
+| Error | Meaning | What to do |
+|---|---|---|
+| `PaymentPendingConfirmationError` | Paid, but not confirmed yet | Do not pay again. Call `resume(attemptId)` or `resumePending()` |
+| `PaymentOutcomeUnknownError` | The wallet may have sent a payment, but returned no hash | Check the wallet, then call `resume(attemptId, { txHash })`, or `discard(attemptId)` if nothing was sent |
+| `PaymentFailedError` | The transaction failed or never landed | Repeat the request |
+| `UnfinishedOrderError` | Another order is still open or in progress | Resume it, or wait for it to expire |
+| `CardOrderFailedError` | The paid order was not fulfilled | Contact support with the order ID |
+
+If the wallet replaces an EVM transaction, for example to speed it up, pass the new hash to `resume`. The client blocks overlapping calls within one instance. It does not lock across tabs or processes that share a store.
+
+## Pay an existing intent
+
+The lower-level services below pay an intent that your own Partner API client manages.
+
+### Purchase and confirm
 
 Use your authenticated Partner API client and your assigned API origin. Choose the `create` or `reload` operation for the customer's order.
 
