@@ -63,8 +63,9 @@ export interface SolanaCardPurchase {
 
 const CONFIG_PROGRAM_ID = new PublicKey("zCNFkvPNsC72zcFZQ6R2ogGpN8BPE124y4bAJhCD2QC");
 const JUPITER_PROGRAM_ID = new PublicKey("JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4");
-// user (32) | data hash (32) | fee (u64) | purchase PDA (32) | valid until (i64), little-endian
-const SIGNED_MESSAGE_SIZE = 112;
+// Contract layout v4 prefixes version, payment kind and UUID to the signed payment terms.
+const INTENT_LAYOUT_VERSION = 4;
+const SIGNED_MESSAGE_SIZE = 130;
 
 /** Review setup and cleanup instructions not covered by the fee signature. */
 export type ApproveSwapInstructions = (instructions: {
@@ -126,25 +127,31 @@ export class ZebecCardSolanaService {
 
 		const message = Buffer.from(auth.signatureData.messageBase64, "base64");
 		const signature = Buffer.from(auth.signatureData.signatureBase64, "base64");
-		if (message.length !== SIGNED_MESSAGE_SIZE || signature.length !== 64)
+		if (
+			message.length !== SIGNED_MESSAGE_SIZE ||
+			message[0] !== INTENT_LAYOUT_VERSION ||
+			signature.length !== 64
+		)
 			throw new Error("Unsupported Solana fee authorization layout");
-		if (!message.subarray(0, 32).equals(user.toBuffer()))
+		const intentId = decodeIntentId(intent.intentId);
+		if (!message.subarray(2, 18).equals(intentId))
+			throw new Error("Fee authorization does not match the intent ID");
+		if (!message.subarray(18, 50).equals(user.toBuffer()))
 			throw new Error("Fee authorization does not match the connected wallet");
-		const validUntil = message.readBigInt64LE(104);
+		const validUntil = message.readBigInt64LE(122);
 		const assertFresh = () => {
 			if (validUntil <= BigInt(Math.floor(Date.now() / 1000)))
 				throw new Error("Fee authorization expired");
 		};
 		assertFresh();
 
-		const intentId = decodeIntentId(intent.intentId);
 		const [cardPurchasePda] = PublicKey.findProgramAddressSync(
 			[Buffer.from("user_card_intent"), user.toBuffer(), intentId],
 			this.program.programId,
 		);
-		if (!message.subarray(72, 104).equals(cardPurchasePda.toBuffer()))
+		if (!message.subarray(90, 122).equals(cardPurchasePda.toBuffer()))
 			throw new Error("Fee authorization does not match the intent purchase account");
-		const feeAmount = message.readBigUInt64LE(64);
+		const feeAmount = message.readBigUInt64LE(82);
 
 		const [cardConfigV2] = PublicKey.findProgramAddressSync(
 			[Buffer.from("card_config_v2")],
@@ -156,7 +163,10 @@ export class ZebecCardSolanaService {
 		const sourceMint = quote.payment.tokenAddress;
 		const direct = sourceMint === usdc.toBase58();
 		const expectedKind = direct ? "DIRECT" : "SWAP";
-		if (auth.paymentKind && auth.paymentKind.toUpperCase() !== expectedKind)
+		if (
+			message[1] !== (direct ? 0 : 1) ||
+			(auth.paymentKind && auth.paymentKind.toUpperCase() !== expectedKind)
+		)
 			throw new Error("Payment authorization does not match the quoted payment token");
 
 		let amount = 0n;
@@ -183,7 +193,7 @@ export class ZebecCardSolanaService {
 			swap = await this.readSwapTransaction(auth.swapTransactionBase64, user);
 			dataHash = Buffer.from(getBytes(sha256(swap.data)));
 		}
-		if (!message.subarray(32, 64).equals(dataHash))
+		if (!message.subarray(50, 82).equals(dataHash))
 			throw new Error("Fee authorization does not match the payment instruction");
 
 		if (swap) {

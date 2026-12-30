@@ -39,12 +39,15 @@ function authorize({
 	user,
 	intentId,
 	data,
+	paymentKind = 0,
 	purchasePda = derivePurchasePda(user, intentId),
 	fee = 120000,
 	expiresIn = 300,
 }) {
 	const validUntil = Math.floor(Date.now() / 1000) + expiresIn;
 	const message = Buffer.concat([
+		Buffer.from([4, paymentKind]),
+		Buffer.from(intentId.replaceAll("-", ""), "hex"),
 		user.toBuffer(),
 		crypto.createHash("sha256").update(data).digest(),
 		u64(fee),

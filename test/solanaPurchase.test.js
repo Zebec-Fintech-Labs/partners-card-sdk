@@ -41,6 +41,7 @@ describe("Solana unified card intents", () => {
 				user: buyer.publicKey,
 				intentId: intent.intentId,
 				data: currentSwap.swapData,
+				paymentKind: 1,
 			}),
 			swapTransactionBase64: currentSwap.serialized,
 			quoteResponse: {
@@ -169,7 +170,7 @@ describe("Solana unified card intents", () => {
 		assert.equal(
 			params.validUntil.toString(),
 			Buffer.from(intent.feeAuthorization.signatureData.messageBase64, "base64")
-				.readBigInt64LE(104)
+				.readBigInt64LE(122)
 				.toString(),
 		);
 		const keys = instructions[1].keys;
@@ -238,7 +239,17 @@ describe("Solana unified card intents", () => {
 		);
 	});
 
+	function changeSignedByte(offset, value) {
+		const signed = intent.feeAuthorization.signatureData;
+		const message = Buffer.from(signed.messageBase64, "base64");
+		message[offset] = value ?? message[offset] ^ 1;
+		signed.messageBase64 = message.toString("base64");
+	}
+
 	for (const [name, alter, error] of [
+		["an unsupported signed layout version", () => changeSignedByte(0, 3), /layout/],
+		["a different signed payment kind", () => changeSignedByte(1, 1), /payment token/],
+		["a different signed UUID", () => changeSignedByte(2), /intent ID/],
 		["an old scheme", () => (intent.feeAuthorization.scheme = "SOLANA_CARD_V2_ED25519"), /pending/],
 		[
 			"a counter-based layout",
@@ -361,6 +372,7 @@ describe("Solana unified card intents", () => {
 					user: buyer.publicKey,
 					intentId: intent.intentId,
 					data: Buffer.from("another-route"),
+					paymentKind: 1,
 				});
 			},
 			/payment instruction/,
