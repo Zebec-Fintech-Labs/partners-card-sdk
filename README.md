@@ -7,6 +7,48 @@
 
 Use either part independently. If your backend already calls the Partner API over HTTP, pass the returned intent to the wallet runner directly. Your application controls consent, storage, confirmation and status checks.
 
+## Purchase and reload sequence
+
+Use `create` for a new Silver or Carbon card. For `reload`, include the selected Carbon card’s `cardId` in the quote. This flow starts after email verification and covers EVM and Solana contract payments.
+
+```mermaid
+sequenceDiagram
+    participant B as Partner backend
+    participant A as Partner API
+    participant W as Wallet app
+    participant R as SDK wallet runner
+    participant C as Blockchain
+    B->>A: Discover programs and request a create or reload quote
+    A-->>B: Debit, fee, card credit, expiry and signing message
+    B->>W: Show terms and request consent
+    W-->>B: Signature over the exact signing message
+    B->>A: Reserve with quote ID and signature
+    A-->>B: Pending intent with CARD_INTENT_V1 authorization
+    B->>B: Save operation and intent ID
+    B->>W: Send full intent for comparison with approved quote
+    W->>R: executeCardIntent with the connected wallet
+    R->>W: Request transaction approval
+    W->>C: Submit signed card transaction
+    alt EVM
+        C-->>R: Submitted transaction hash
+        R-->>W: txHash
+        W-->>B: Save hash immediately
+        B->>C: Verify successful card transaction receipt
+    else Solana
+        C-->>R: Finalized signature
+        R-->>W: txHash
+        W-->>B: Save finalized signature
+    end
+    B->>A: Confirm original intent with txHash
+    A-->>B: Order ID and status URL
+    loop Until the order reaches a terminal state
+        B->>A: Get order status
+        A-->>B: transactionStatus
+    end
+```
+
+Only `SUCCESS` confirms fulfillment. If confirmation times out, recover the original intent and retry confirmation with the same `txHash`. Never repeat a payment to retry confirmation.
+
 ## Install the preview
 
 Run `yarn install --frozen-lockfile` and `npm pack` in this checkout with Node.js 22. Install the resulting tarball in your application.
@@ -86,7 +128,7 @@ export function payEvm(intent: PartnerOrderIntent, wallet: Signer, baseSepoliaCa
 
 Use a connected ethers v6 signer. The wallet may request an ERC-20 approval before `executeCardIntent`. The returned `txHash` identifies the submitted card transaction. Save it immediately, then verify a successful receipt on the selected network before confirmation.
 
-For Base Sepolia, supply an independently verified `baseSepoliaCardAddress` and pay with direct USDC. For supported EVM swaps, supply `route` or `resolveSwapRoute` with the authorized route in base units. Enable `wrapNative` only with the user's consent.
+Both Sepolia networks accept direct USDC only. For Base Sepolia, supply an independently verified `baseSepoliaCardAddress`. Use the token address from program discovery.
 
 ### Solana
 
@@ -98,7 +140,7 @@ export function paySolana(
   intent: PartnerOrderIntent,
   wallet: AnchorWallet,
   connection: Connection,
-  network: "devnet" | "mainnet-beta",
+  network: "devnet",
 ) {
   return executeCardIntent({ chain: "solana", intent, wallet, connection, network });
 }
