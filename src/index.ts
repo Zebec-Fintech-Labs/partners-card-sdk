@@ -46,7 +46,10 @@ export async function executeCardIntent(input: CardTransaction): Promise<{ txHas
 	const quote = intent.quote;
 	if (quote && quote.payment?.method !== "fee-authorization")
 		throw new Error("This quote does not authorize a card contract payment");
-	if (input.chain === "evm" && auth.scheme === "EVM_CARD_INTENT_EIP712") {
+	if (
+		input.chain === "evm" &&
+		(auth.scheme === "EVM_CARD_INTENT_EIP712" || auth.scheme === "EVM_CARD_V2_EIP712")
+	) {
 		const chainId = Number(auth.chainId);
 		const network = TESTNET_CHAINIDS.includes(chainId) ? "TESTNET" : "MAINNET";
 		const sourceChain: Record<number, string> = {
@@ -63,7 +66,9 @@ export async function executeCardIntent(input: CardTransaction): Promise<{ txHas
 			(quote.payment?.chain !== sourceChain[chainId] ||
 				quote.payment.network !== network ||
 				quote.tokenAmountAtomic !== auth.amountRaw ||
-				quote.payment?.tokenAddress.toLowerCase() !== auth.tokenAddress.toLowerCase())
+				(quote.payment.tokenAddress === "native"
+					? !input.wrapNative
+					: quote.payment.tokenAddress.toLowerCase() !== auth.tokenAddress.toLowerCase()))
 		)
 			throw new Error("Payment differs from the quoted token or amount");
 		const service = new ZebecCardEvmService(input.wallet, {
@@ -73,11 +78,14 @@ export async function executeCardIntent(input: CardTransaction): Promise<{ txHas
 		const tx = await service.executeIntent({
 			intent: { ...intent, feeAuthorization: auth },
 			route: input.route,
+			v2EmailHash: input.v2EmailHash,
 			wrapNative: input.wrapNative,
 			swapValueWei: input.swapValueWei,
 		});
 		return { txHash: tx.hash };
 	}
+	if (input.chain === "solana" && auth.scheme === "SOLANA_CARD_V2_ED25519")
+		throw new Error("Use a CARD_V2 Solana wallet and confirm with purchaseCounter");
 	if (input.chain === "solana" && auth.scheme === "SOLANA_CARD_INTENT_ED25519") {
 		if (!quote?.payment || !quote.payment.tokenAddress)
 			throw new Error("Missing Solana payment quote");

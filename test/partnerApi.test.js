@@ -43,6 +43,38 @@ function assertSigned(call, body) {
 }
 
 describe("Partner API server entry point", () => {
+	it("preserves atomic fee and net values on a Solana exact-output quote", async () => {
+		const amounts = {
+			tokenAmountAtomic: "10100000",
+			feeAmountAtomic: "100000",
+			netAmountAtomic: "10000000",
+		};
+		const { api, calls } = recordRequests(() => Response.json(amounts));
+		const result = await api
+			.withSession(token)
+			.quoteOrder("create", {
+				programId: "silver-regional-na",
+				sourceChain: "SOLANA",
+				sourceTokenMint: "usdc",
+				buyerAddress: "buyer",
+				targetAmount: "10.00",
+			});
+		assert.equal(calls[0].url.searchParams.get("targetAmount"), "10.00");
+		assert.equal(calls[0].url.searchParams.has("sourceAmount"), false);
+		assert.deepEqual(result, amounts);
+	});
+
+	it("sends the Solana counter only for a legacy confirmation", async () => {
+		const { api, calls } = recordRequests();
+		const session = api.withSession(token);
+		await session.confirmOrder("reload", "legacy", { txHash: "paid", purchaseCounter: 0 });
+		await session.confirmOrder("create", "unified", { txHash: "direct" });
+		assert.deepEqual(
+			calls.map((c) => JSON.parse(c.body)),
+			[{ txHash: "paid", purchaseCounter: 0 }, { txHash: "direct" }],
+		);
+	});
+
 	it("matches the published OTP signature vector and generates a fresh nonce per call", async () => {
 		const { api, calls } = recordRequests();
 		const now = Date.now;

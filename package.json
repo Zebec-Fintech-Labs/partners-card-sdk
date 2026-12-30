@@ -28,7 +28,7 @@
 		"clean": "rimraf dist",
 		"format": "prettier --write .",
 		"test": "npm run test:unit",
-		"test:unit": "npm run build && mocha -t 1000000 \"test/**/*.test.js\"",
+		"test:unit": "npm run build && tsc --noEmit --strict --skipLibCheck --module Node16 --target ES2022 test/partnerTypes.ts && mocha -t 1000000 \"test/**/*.test.js\"",
 		"test:e2e:evm": "npm run build && mocha -t 600000 test/evmService.integration.js",
 		"test:e2e:solana": "npm run build && mocha -t 1200000 test/solanaService.integration.js",
 		"gen:typechain": "typechain --target ethers-v6 --out-dir \"src/artifacts/typechain-types\" \"src/artifacts/abi/*.json\"",

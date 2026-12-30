@@ -8,7 +8,7 @@ const { fromPartnerSwapParams } = require("../dist/services");
 const { executeCardIntent } = require("@zebec-network/partners-card-sdk");
 const { intentIdBytes, signCardIntent } = require("./helpers/evmIntent");
 
-describe("EVM unified card intents", () => {
+describe("EVM card intents", () => {
 	let chainId;
 	let proxy;
 	let usdc;
@@ -114,6 +114,143 @@ describe("EVM unified card intents", () => {
 			route,
 			swapData: signed.swapData,
 		};
+	}
+
+	async function v2Purchase(swap) {
+		chainId = 1;
+		proxy = ZEBEC_CARD_ADDRESS[chainId];
+		usdc = USDC_ADDRESS[chainId];
+		const { intent, route } = await purchase(swap);
+		const auth = intent.feeAuthorization;
+		const validUntil = Math.floor(Date.now() / 1000) + 300;
+		const fields = swap
+			? [
+					["user", "address"],
+					["srcToken", "address"],
+					["srcAmount", "uint256"],
+					["dstToken", "address"],
+				]
+			: [
+					["user", "address"],
+					["token", "address"],
+					["amount", "uint256"],
+				];
+		fields.push(["feeAmount", "uint256"], ["validUntil", "uint256"], ["nonce", "uint256"]);
+		const types = {
+			[swap ? "SwapAndBuyV2" : "DirectPaymentV2"]: fields.map(([name, type]) => ({ name, type })),
+		};
+		const amount = swap ? 10n ** 18n : 10000000n;
+		const signature = await authority.signTypedData(
+			{ name: "ZebecCard", version: "2", chainId, verifyingContract: proxy },
+			types,
+			{
+				user: buyer.address,
+				token: usdc,
+				srcToken: token,
+				srcAmount: amount,
+				dstToken: usdc,
+				amount,
+				feeAmount: 10000,
+				validUntil,
+				nonce: 0,
+			},
+		);
+		Object.assign(auth, {
+			scheme: "EVM_CARD_V2_EIP712",
+			messageLayout: swap ? "SWAP_AND_BUY_V2" : "DIRECT_PAYMENT_V2",
+			nonce: "0",
+			signerAddress: authority.address,
+			feeQuoteId: crypto.randomUUID(),
+			amount: swap ? "1" : "10",
+			signatureData: { signature, validUntil: String(validUntil), feeAmount: "0.01" },
+		});
+		delete auth.paymentKind;
+		if (!swap) delete auth.minReturnAmountRaw;
+		intent.expiresAt = new Date(validUntil * 1000).toISOString();
+		intent.quote = {
+			programId: swap ? "carbon-regional-na" : "silver-regional-na",
+			tokenAmountAtomic: auth.amountRaw,
+			payment: {
+				chain: "ETHEREUM",
+				network: "MAINNET",
+				method: "fee-authorization",
+				tokenAddress: auth.tokenAddress,
+				requiresSwap: swap,
+			},
+		};
+		const record =
+			(method) =>
+			async (...args) => {
+				calls.push([method, ...args]);
+				return { hash: ethers.id(method) };
+			};
+		ZebecCard__factory.connect = () => ({
+			cardConfig: async () => ({ usdcAddress: usdc }),
+			admin: async () => authority.address,
+			nonces: async () => 0n,
+			wEth: async () => token,
+			buyCardDirectV2: record("buyCardDirectV2"),
+			swapAndBuyV2: record("swapAndBuyV2"),
+		});
+		return {
+			chain: "evm",
+			wallet: signer,
+			intent,
+			route,
+			v2EmailHash: crypto.createHash("sha256").update("holder@example.org").digest("hex"),
+		};
+	}
+
+	for (const swap of [false, true]) {
+		const method = swap ? "swapAndBuyV2" : "buyCardDirectV2";
+		it("submits verified Partner V2 terms through " + method, async () => {
+			const input = await v2Purchase(swap);
+			const { route, v2EmailHash } = input;
+			const auth = input.intent.feeAuthorization;
+			assert.deepEqual(await executeCardIntent(input), { txHash: ethers.id(method) });
+			const args = [
+				...(swap ? [route.executor, route.description, route.routeData] : [BigInt(auth.amountRaw)]),
+				10000n,
+				BigInt(auth.signatureData.validUntil),
+				swap ? "reloadable" : "non_reloadable",
+				v2EmailHash,
+				auth.signatureData.signature,
+			];
+			assert.deepEqual(
+				calls.map((c) => c[0]),
+				["approve", method],
+			);
+			assert.deepEqual(calls[1].slice(1, -1), args);
+			ZebecCard__factory.createInterface().encodeFunctionData(method, args);
+		});
+	}
+	it("checks the wrapped native token for a native V2 quote", async () => {
+		const input = await v2Purchase(true);
+		input.intent.quote.payment.tokenAddress = "native";
+		await assert.rejects(executeCardIntent(input), /differs/);
+		assert.deepEqual(calls, []);
+		await executeCardIntent({ ...input, wrapNative: true });
+		assert.equal(calls[1][0], "swapAndBuyV2");
+	});
+	for (const [name, change, reason] of [
+		["a stale nonce", (p) => (p.intent.feeAuthorization.nonce = "1"), /nonce/],
+		["an altered fee", (p) => (p.intent.feeAuthorization.feeAmountRaw = "2"), /signature/],
+		[
+			"a mismatched layout",
+			(p) => (p.intent.feeAuthorization.messageLayout = "DIRECT_PAYMENT_V2"),
+			/layout/,
+		],
+		["a missing profile hash", (p) => delete p.v2EmailHash, /email hash/],
+		["a different program", (p) => (p.intent.cardProgram = "silver-regional-na"), /program/],
+		["a low minimum", (p) => (p.route.description.minReturnAmount = 9999999n), /minimum/],
+		["a wrong receiver", (p) => (p.route.description.dstReceiver = token), /receivers/],
+	]) {
+		it("rejects V2 with " + name + " before approval", async () => {
+			const input = await v2Purchase(true);
+			change(input);
+			await assert.rejects(executeCardIntent(input), reason);
+			assert.deepEqual(calls, []);
+		});
 	}
 
 	for (const swap of [false, true])
