@@ -62,6 +62,22 @@ function withQuery(path: string, query: Record<string, string | number | undefin
 	return params.size ? `${path}?${params}` : path;
 }
 
+/** Fail closed when an older server returns a non-unified contract authorization. */
+function checkIntent(intent: PartnerOrderIntent): PartnerOrderIntent {
+	const auth = intent.feeAuthorization;
+	if (
+		auth &&
+		auth.scheme !== "STELLAR_CARD_ED25519" &&
+		((auth.scheme !== "EVM_CARD_INTENT_EIP712" && auth.scheme !== "SOLANA_CARD_INTENT_ED25519") ||
+			auth.messageLayout !== "CARD_INTENT_V1" ||
+			auth.intentId !== intent.intentId ||
+			"nonce" in auth ||
+			"nextCardCounter" in auth)
+	)
+		throw new Error("Expected a unified CARD_INTENT_V1 authorization");
+	return intent;
+}
+
 /** Server-side Partner API client for operations signed with partner credentials. */
 export class PartnerApi {
 	readonly #transport: PartnerTransport;
@@ -206,11 +222,16 @@ export class PartnerSession {
 		operation: PartnerOrderOperation,
 		proof: PartnerWalletProof,
 	): Promise<PartnerOrderIntent> {
-		return this.#request("POST", ordersPath(operation), proof);
+		return this.#request<PartnerOrderIntent>("POST", ordersPath(operation), proof).then(
+			checkIntent,
+		);
 	}
 
 	getIntent(operation: PartnerOrderOperation, intentId: string): Promise<PartnerOrderIntent> {
-		return this.#request("GET", `${ordersPath(operation)}/${urlSegment(intentId)}`);
+		return this.#request<PartnerOrderIntent>(
+			"GET",
+			`${ordersPath(operation)}/${urlSegment(intentId)}`,
+		).then(checkIntent);
 	}
 
 	/** Submit known payment evidence for the original intent. Safe to resume with the same evidence. */
@@ -219,6 +240,8 @@ export class PartnerSession {
 		intentId: string,
 		payment: PartnerPaymentEvidence,
 	): Promise<PartnerOrderConfirmation> {
+		if ("purchaseCounter" in payment)
+			throw new TypeError("Partner orders do not accept a purchase counter");
 		return this.#request(
 			"POST",
 			`${ordersPath(operation)}/${urlSegment(intentId)}/confirm`,

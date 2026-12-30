@@ -48,7 +48,7 @@ export async function requestQuote(
 - Use `session.getProfile()` and `session.updateProfile(fields)` to complete the customer's profile for issuance.
 - Choose a program and token from `session.listPrograms(operation, sourceChain)`. Pass the exact token amount as a decimal string, such as `"50"`. For a reload, choose an eligible card from `session.listCards()` and use its program ID.
 - For direct Solana USDC Silver issuance in USD, you can supply `targetAmount` instead of `sourceAmount`. The quote returns `feeAmountAtomic` and `netAmountAtomic` as decimal strings in USDC base units.
-- Use the API chain names `ETHEREUM`, `BINANCE`, `BASE` or `SOLANA` for the wallet runner. Availability depends on the partner and network.
+- Discover supported tokens with `listPrograms`. Unified test deployments cover direct USDC on Ethereum Sepolia and Base Sepolia, and Solana Devnet. Availability depends on the partner and network.
 
 ## 2. Reserve the intent
 
@@ -67,32 +67,24 @@ export function reserve(
 }
 ```
 
-Store the operation and intent ID. Pass the entire response, including the quote and fee authorization, to the user's wallet application. Check that the response matches the accepted quote. The runner accepts `CARD_INTENT_V1` for EVM and Solana, plus `DIRECT_PAYMENT_V2` and `SWAP_AND_BUY_V2` for EVM. Deposit and checkout payments follow their own API instructions.
+Store the operation and intent ID. Pass the entire response, including the quote and fee authorization, to the user's wallet application. Check that the response matches the accepted quote. Only use the runner for contract payments with `CARD_INTENT_V1` authorization. Deposit and checkout payments follow their own API instructions.
 
 ## 3. Execute the contract transaction with the user's wallet
 
-The runner makes no Partner API requests. It requires no partner credentials. Both issuance and reload use the same method. The intent identifies the operation.
+The runner requires `CARD_INTENT_V1` and never falls back to a previous contract method. The runner makes no Partner API requests. It requires no partner credentials. Both issuance and reload use the same method. The intent identifies the operation.
 
 ### EVM
 
 ```ts
-import { executeCardIntent, type PartnerOrderIntent, type EvmSwapRoute } from "@zebec-network/partners-card-sdk";
+import { executeCardIntent, type PartnerOrderIntent } from "@zebec-network/partners-card-sdk";
 import type { Signer } from "ethers";
 
-export function payEvm(
-  intent: PartnerOrderIntent,
-  wallet: Signer,
-  options: { baseSepoliaCardAddress?: string; v2EmailHash?: string; route?: EvmSwapRoute; wrapNative?: boolean } = {},
-) {
-  return executeCardIntent({ ...options, chain: "evm", intent, wallet });
+export function payEvm(intent: PartnerOrderIntent, wallet: Signer, baseSepoliaCardAddress?: string) {
+  return executeCardIntent({ chain: "evm", intent, wallet, baseSepoliaCardAddress });
 }
 ```
 
 Use a connected ethers v6 signer. The wallet may request an ERC-20 approval before `executeCardIntent`. The returned `txHash` identifies the submitted card transaction. Save it immediately, then verify a successful receipt on the selected network before confirmation.
-
-If the scheme is `EVM_CARD_V2_EIP712`, pass `v2EmailHash` from the authenticated backend. Compute it with Node's `createHash("sha256").update((await session.getProfile()).email, "utf8").digest("hex")` using `createHash` from `node:crypto`. The hash is public on chain. The SDK derives the contract card type from the quoted Silver or Carbon program and checks the contract admin signature and buyer nonce.
-
-V2 signatures cover the tokens, input amount, fee, expiry and nonce. They omit the route, minimum output and intent ID. Use a trusted route provider, verify the minimum against the original reservation and keep the reservation bound to the authenticated customer.
 
 For Base Sepolia, supply an independently verified `baseSepoliaCardAddress` and pay with direct USDC. For supported EVM swaps, supply `route` or `resolveSwapRoute` with the authorized route in base units. Enable `wrapNative` only with the user's consent.
 
@@ -112,11 +104,11 @@ export function paySolana(
 }
 ```
 
-For `SOLANA_CARD_INTENT_ED25519`, use Devnet for sandbox intents. The runner submits `execute_card_intent` and returns the finalized Solana signature as `txHash`. Jupiter swaps with additional setup or cleanup instructions require explicit review through `approveSwapInstructions`.
+Use Devnet for sandbox intents. The runner submits `execute_card_intent` and returns the finalized Solana signature as `txHash`. Jupiter swaps with additional setup or cleanup instructions require explicit review through `approveSwapInstructions`.
 
 ## 4. Confirm on your backend
 
-Use the saved operation and intent ID for the authenticated customer. Pass only the card transaction hash for payments made through this runner.
+Use the saved operation and intent ID for the authenticated customer. Pass only the card transaction hash for these contract payments.
 
 ```ts
 import type { PartnerSession, PartnerOrderOperation } from "@zebec-network/partners-card-sdk/server";
@@ -128,24 +120,6 @@ export function confirm(
   txHash: string,
 ) {
   return session.confirmOrder(operation, intentId, { txHash });
-}
-```
-
-For an existing `SOLANA_CARD_V2_ED25519` reservation, use a compatible legacy wallet to pay. Save its finalized signature and the original authorization together. To confirm this payment through the server SDK, include the counter even when it is zero. Omit it for unified intents.
-
-```ts
-import type { PartnerSession, PartnerSolanaV2Authorization } from "@zebec-network/partners-card-sdk/server";
-
-export function confirmLegacySolana(
-  session: PartnerSession,
-  operation: "create" | "reload",
-  auth: PartnerSolanaV2Authorization,
-  txHash: string,
-) {
-  const purchaseCounter = Number(auth.nextCardCounter);
-  if (!/^\d+$/.test(auth.nextCardCounter) || !Number.isSafeInteger(purchaseCounter))
-    throw new Error("Invalid Solana purchase counter");
-  return session.confirmOrder(operation, auth.intentId, { txHash, purchaseCounter });
 }
 ```
 

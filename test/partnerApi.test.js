@@ -50,29 +50,65 @@ describe("Partner API server entry point", () => {
 			netAmountAtomic: "10000000",
 		};
 		const { api, calls } = recordRequests(() => Response.json(amounts));
-		const result = await api
-			.withSession(token)
-			.quoteOrder("create", {
-				programId: "silver-regional-na",
-				sourceChain: "SOLANA",
-				sourceTokenMint: "usdc",
-				buyerAddress: "buyer",
-				targetAmount: "10.00",
-			});
+		const result = await api.withSession(token).quoteOrder("create", {
+			programId: "silver-regional-na",
+			sourceChain: "SOLANA",
+			sourceTokenMint: "usdc",
+			buyerAddress: "buyer",
+			targetAmount: "10.00",
+		});
 		assert.equal(calls[0].url.searchParams.get("targetAmount"), "10.00");
 		assert.equal(calls[0].url.searchParams.has("sourceAmount"), false);
 		assert.deepEqual(result, amounts);
 	});
 
-	it("sends the Solana counter only for a legacy confirmation", async () => {
+	for (const [scheme, messageLayout] of [
+		["EVM_CARD_V2_EIP712", "DIRECT_PAYMENT_V2"],
+		["EVM_CARD_V2_EIP712", "SWAP_AND_BUY_V2"],
+		["SOLANA_CARD_V2_ED25519", "CARD_V2"],
+		["EVM_CARD_INTENT_EIP712", "SWAP_AND_BUY_V2"],
+	])
+		it("rejects " + scheme + " / " + messageLayout + " on reservation and recovery", async () => {
+			const { api } = recordRequests(() =>
+				Response.json({
+					intentId: "id",
+					feeAuthorization: { intentId: "id", scheme, messageLayout },
+				}),
+			);
+			const session = api.withSession(token);
+			await assert.rejects(
+				session.reserveOrder("create", { quoteId: "q", signature: "proof" }),
+				/CARD_INTENT_V1/,
+			);
+			await assert.rejects(session.getIntent("reload", "id"), /CARD_INTENT_V1/);
+		});
+	for (const auth of [
+		{ scheme: "EVM_CARD_INTENT_EIP712", messageLayout: "CARD_INTENT_V1" },
+		{ scheme: "SOLANA_CARD_INTENT_ED25519", messageLayout: "CARD_INTENT_V1" },
+		{ scheme: "STELLAR_CARD_ED25519" },
+		undefined,
+	])
+		it("preserves " + (auth?.scheme ?? "deposit") + " payment instructions", async () => {
+			const intent = {
+				intentId: "id",
+				...(auth && { feeAuthorization: { ...auth, intentId: "id" } }),
+			};
+			const { api } = recordRequests(() => Response.json(intent));
+			const session = api.withSession(token);
+			assert.deepEqual(
+				await session.reserveOrder("create", { quoteId: "q", signature: "proof" }),
+				intent,
+			);
+			assert.deepEqual(await session.getIntent("reload", "id"), intent);
+		});
+	it("rejects counter-based confirmation before sending a request", () => {
 		const { api, calls } = recordRequests();
-		const session = api.withSession(token);
-		await session.confirmOrder("reload", "legacy", { txHash: "paid", purchaseCounter: 0 });
-		await session.confirmOrder("create", "unified", { txHash: "direct" });
-		assert.deepEqual(
-			calls.map((c) => JSON.parse(c.body)),
-			[{ txHash: "paid", purchaseCounter: 0 }, { txHash: "direct" }],
+		assert.throws(
+			() =>
+				api.withSession(token).confirmOrder("create", "id", { txHash: "hash", purchaseCounter: 0 }),
+			/counter/,
 		);
+		assert.equal(calls.length, 0);
 	});
 
 	it("matches the published OTP signature vector and generates a fresh nonce per call", async () => {

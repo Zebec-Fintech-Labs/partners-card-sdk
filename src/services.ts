@@ -21,12 +21,6 @@ export interface EvmFeeAuthorization {
 	signatureData: { validUntil: string; signature: string };
 }
 
-export interface EvmV2Authorization extends Omit<EvmFeeAuthorization, "scheme" | "messageLayout"> {
-	scheme: "EVM_CARD_V2_EIP712";
-	messageLayout: "DIRECT_PAYMENT_V2" | "SWAP_AND_BUY_V2";
-	nonce: string;
-}
-
 export interface EvmSwapRoute {
 	executor: string;
 	routeData: string;
@@ -84,12 +78,8 @@ export interface EvmCardPurchase {
 	intent: {
 		intentId: string;
 		status: string;
-		feeAuthorization?: EvmFeeAuthorization | EvmV2Authorization;
-		cardProgram?: string;
-		quote?: { programId: string; payment?: { tokenAddress: string } };
+		feeAuthorization?: EvmFeeAuthorization;
 	};
-	/** V2 only. SHA-256 of the profile email as 64 hex digits without 0x. */
-	v2EmailHash?: string;
 	/** Optional precomputed route. Otherwise the configured resolver supplies the swap route. */
 	route?: EvmSwapRoute;
 	/** Wrap the missing source-token balance using native currency. */
@@ -97,22 +87,6 @@ export interface EvmCardPurchase {
 	/** Additional native value explicitly required by a payable swap route, in wei. */
 	swapValueWei?: bigint;
 }
-
-const uint = (name: string) => ({ name, type: "uint256" });
-const address = (name: string) => ({ name, type: "address" });
-const feeFields = [uint("feeAmount"), uint("validUntil"), uint("nonce")];
-const directTypes = {
-	DirectPaymentV2: [address("user"), address("token"), uint("amount"), ...feeFields],
-};
-const swapTypes = {
-	SwapAndBuyV2: [
-		address("user"),
-		address("srcToken"),
-		uint("srcAmount"),
-		address("dstToken"),
-		...feeFields,
-	],
-};
 
 const cardIntentTypes = {
 	CardIntent: [
@@ -128,16 +102,12 @@ const cardIntentTypes = {
 const swapDescriptionType =
 	"tuple(address srcToken,address dstToken,address srcReceiver,address dstReceiver,uint256 amount,uint256 minReturnAmount,uint256 flags)";
 const abi = ethers.AbiCoder.defaultAbiCoder();
-const cardInterface = ZebecCard__factory.createInterface();
+const cardIntentSelector =
+	ZebecCard__factory.createInterface().getFunction("executeCardIntent").selector;
 
 // The partner signing backend targets this upgradeable BSC testnet proxy.
 const IMPLEMENTATION_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc";
-async function assertBscTestnetMethod(
-	provider: ethers.Provider,
-	proxy: string,
-	method: "executeCardIntent" | "buyCardDirectV2" | "swapAndBuyV2",
-) {
-	const selector = cardInterface.getFunction(method).selector;
+async function assertBscTestnetCardIntent(provider: ethers.Provider, proxy: string) {
 	const block = await provider.getBlockNumber();
 	const slot = await provider.getStorage(proxy, IMPLEMENTATION_SLOT, block);
 	const implementation = ethers.getAddress(ethers.dataSlice(slot, 12));
@@ -147,13 +117,11 @@ async function assertBscTestnetMethod(
 	for (let i = 0; i < runtime.length && !found; i++) {
 		const opcode = runtime[i];
 		if (opcode === 0x63 && runtime[i + 5] === 0x14)
-			found = ethers.hexlify(runtime.slice(i + 1, i + 5)) === selector;
+			found = ethers.hexlify(runtime.slice(i + 1, i + 5)) === cardIntentSelector;
 		if (opcode >= 0x60 && opcode <= 0x7f) i += opcode - 0x5f;
 	}
 	if (!found)
-		throw new Error(
-			`BSC Testnet card proxy is awaiting the ${method === "executeCardIntent" ? "unified card intent" : method} deployment`,
-		);
+		throw new Error("BSC Testnet card proxy is awaiting the unified card intent deployment");
 }
 
 function assertFresh(validUntil: bigint) {
@@ -167,33 +135,6 @@ function intentIdBytes(intentId: string) {
 	return ethers.hexlify(ethers.getBytes(`0x${intentId.replaceAll("-", "")}`));
 }
 
-function contractTypeForProgram(programId: string) {
-	if (typeof programId !== "string" || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(programId))
-		throw new Error("Invalid card program ID on the partner intent");
-	const segments = programId.split("-");
-	const carbon = segments.includes("carbon");
-	const silver = segments.includes("silver");
-	if (carbon === silver) throw new Error("Card program ID must identify either Silver or Carbon");
-	return carbon ? "reloadable" : "non_reloadable";
-}
-
-async function readIntentSigner(
-	card: ReturnType<typeof ZebecCard__factory.connect>,
-	buyer: string,
-	intentId: string,
-	usdc: string,
-) {
-	const [config, purchase] = await Promise.all([
-		card.cardConfigV2(),
-		card.cardIntentPurchases(buyer, intentId),
-	]);
-	if (ethers.getAddress(config.usdcAddress) !== usdc)
-		throw new Error("Settlement token has changed");
-	if (config.paused) throw new Error("Card intent purchases are paused");
-	if (purchase.purchasedAt !== 0n) throw new Error("Card intent was already executed");
-	return ethers.getAddress(config.feeSigner);
-}
-
 export class ZebecCardEvmService {
 	constructor(
 		readonly signer: ethers.Signer,
@@ -204,7 +145,6 @@ export class ZebecCardEvmService {
 	async executeIntent({
 		intent,
 		route: suppliedRoute,
-		v2EmailHash,
 		wrapNative,
 		swapValueWei = 0n,
 	}: EvmCardPurchase): Promise<ethers.ContractTransactionResponse> {
@@ -212,11 +152,8 @@ export class ZebecCardEvmService {
 		if (
 			intent.status !== "PENDING" ||
 			!auth ||
-			!(
-				(auth.scheme === "EVM_CARD_INTENT_EIP712" && auth.messageLayout === "CARD_INTENT_V1") ||
-				(auth.scheme === "EVM_CARD_V2_EIP712" &&
-					(auth.messageLayout === "DIRECT_PAYMENT_V2" || auth.messageLayout === "SWAP_AND_BUY_V2"))
-			) ||
+			auth.scheme !== "EVM_CARD_INTENT_EIP712" ||
+			auth.messageLayout !== "CARD_INTENT_V1" ||
 			auth.intentId !== intent.intentId
 		)
 			throw new Error("Expected a pending intent with its EVM fee authorization");
@@ -241,59 +178,34 @@ export class ZebecCardEvmService {
 			ethers.getAddress(auth.userAddress) !== buyer
 		)
 			throw new Error("Fee authorization does not match the wallet, network or card proxy");
-		const v2 = auth.scheme === "EVM_CARD_V2_EIP712";
-		const method = !v2
-			? "executeCardIntent"
-			: auth.messageLayout === "SWAP_AND_BUY_V2"
-				? "swapAndBuyV2"
-				: "buyCardDirectV2";
 		if (chainId === SupportedEvmChain.BscTestnet)
-			await assertBscTestnetMethod(this.signer.provider, proxy, method);
+			await assertBscTestnetCardIntent(this.signer.provider, proxy);
 
 		const intentId = intentIdBytes(intent.intentId);
 		const card = ZebecCard__factory.connect(proxy, this.signer);
 		const tokenAddress = ethers.getAddress(auth.tokenAddress);
 		const token = ERC20__factory.connect(tokenAddress, this.signer);
-		const usdc = ethers.getAddress(auth.usdcAddress);
-		const isSwap = tokenAddress !== usdc;
+		const [config, purchase] = await Promise.all([
+			card.cardConfigV2(),
+			card.cardIntentPurchases(buyer, intentId),
+		]);
+		const usdc = ethers.getAddress(config.usdcAddress);
 		if (
-			intent.quote?.payment?.tokenAddress === "native" &&
-			ethers.getAddress(await card.wEth()) !== tokenAddress
+			(chainId === SupportedEvmChain.BaseSepolia && usdc !== USDC_ADDRESS[chainId]) ||
+			ethers.getAddress(auth.usdcAddress) !== usdc
 		)
-			throw new Error("Native quote requires the wrapped native token");
-		let legacy: { cardType: string; emailHash: string; nonce: bigint; admin: string } | undefined;
-		if (v2) {
-			if (!intent.quote || (intent.cardProgram && intent.cardProgram !== intent.quote.programId))
-				throw new Error("Expected a matching V2 card program quote");
-			if (!v2EmailHash || !/^[a-f0-9]{64}$/.test(v2EmailHash))
-				throw new Error("V2 requires the cardholder email hash");
-			if (isSwap !== (auth.messageLayout === "SWAP_AND_BUY_V2"))
-				throw new Error("V2 layout does not match the payment token");
-			const [config, nonce, admin] = await Promise.all([
-				card.cardConfig(),
-				card.nonces(buyer),
-				card.admin(),
-			]);
-			if (BigInt(auth.nonce) !== nonce) throw new Error("Buyer nonce has changed");
-			if (ethers.getAddress(config.usdcAddress) !== usdc)
-				throw new Error("Settlement token has changed");
-			legacy = {
-				cardType: contractTypeForProgram(intent.quote.programId),
-				emailHash: v2EmailHash,
-				nonce,
-				admin: ethers.getAddress(admin),
-			};
-		}
-		const feeSigner = legacy ? legacy.admin : await readIntentSigner(card, buyer, intentId, usdc);
-		if (chainId === SupportedEvmChain.BaseSepolia && usdc !== USDC_ADDRESS[chainId])
 			throw new Error("Settlement token has changed");
-		if (feeSigner === ethers.ZeroAddress)
+		if (!config.feeSigner || ethers.getAddress(config.feeSigner) === ethers.ZeroAddress)
 			throw new Error("Card intent fee signer is not configured");
+		const feeSigner = ethers.getAddress(config.feeSigner);
+		if (config.paused) throw new Error("Card intent purchases are paused");
+		if (purchase.purchasedAt !== 0n) throw new Error("Card intent was already executed");
 
 		const amount = BigInt(auth.amountRaw);
 		const feeAmount = BigInt(auth.feeAmountRaw);
 		const validUntil = BigInt(auth.signatureData.validUntil);
 		assertFresh(validUntil);
+		const isSwap = tokenAddress !== usdc;
 		const expectedKind = isSwap ? "SWAP" : "DIRECT";
 		if (auth.paymentKind && auth.paymentKind.toUpperCase() !== expectedKind)
 			throw new Error("Payment authorization does not match the quoted payment token");
@@ -319,8 +231,6 @@ export class ZebecCardEvmService {
 		}
 		if (route) {
 			if (!isSwap) throw new Error("Swap route does not match the authorized payment token");
-			// Keep the validated route stable across asynchronous approval prompts.
-			route = { ...route, description: { ...route.description } };
 			const desc = route.description;
 			if (
 				ethers.getAddress(desc.srcToken) !== tokenAddress ||
@@ -343,41 +253,29 @@ export class ZebecCardEvmService {
 			throw new Error("Direct payment requires the authorized USDC amount");
 		}
 
+		const swapData = route
+			? abi.encode(
+					["address", swapDescriptionType, "bytes"],
+					[route.executor, route.description, route.routeData],
+				)
+			: "0x";
+		const payloadHash = route
+			? ethers.keccak256(swapData)
+			: ethers.keccak256(abi.encode(["address", "uint256"], [usdc, amount]));
 		const signature = auth.signatureData.signature;
 		const domain = { name: "ZebecCard", version: "2", chainId, verifyingContract: proxy };
-		let swapData = "0x";
-		if (legacy) {
-			const fields = { user: buyer, feeAmount, validUntil, nonce: legacy.nonce };
-			const signed = isSwap
-				? { ...fields, srcToken: tokenAddress, srcAmount: amount, dstToken: usdc }
-				: { ...fields, token: usdc, amount };
-			if (
-				ethers.verifyTypedData(domain, isSwap ? swapTypes : directTypes, signed, signature) !==
-				feeSigner
-			)
-				throw new Error("Invalid card fee authorization signature");
-		} else {
-			swapData = route
-				? abi.encode(
-						["address", swapDescriptionType, "bytes"],
-						[route.executor, route.description, route.routeData],
-					)
-				: "0x";
-			const payloadHash = route
-				? ethers.keccak256(swapData)
-				: ethers.keccak256(abi.encode(["address", "uint256"], [usdc, amount]));
-			const signed = {
-				layoutVersion: 1,
-				paymentKind: route ? 1 : 0,
-				intentId,
-				user: buyer,
-				payloadHash,
-				feeAmount,
-				validUntil,
-			};
-			if (ethers.verifyTypedData(domain, cardIntentTypes, signed, signature) !== feeSigner)
-				throw new Error("Invalid card fee authorization signature");
-		}
+		const signed = {
+			layoutVersion: 1,
+			paymentKind: route ? 1 : 0,
+			intentId,
+			user: buyer,
+			payloadHash,
+			feeAmount,
+			validUntil,
+		};
+		if (ethers.verifyTypedData(domain, cardIntentTypes, signed, signature) !== feeSigner)
+			throw new Error("Invalid card fee authorization signature");
+
 		assertFresh(validUntil);
 		const balance = await token.balanceOf(buyer);
 		if (balance < amount) {
@@ -397,15 +295,6 @@ export class ZebecCardEvmService {
 			await approval.wait();
 		}
 		assertFresh(validUntil);
-		if (legacy) {
-			const args = [feeAmount, validUntil, legacy.cardType, legacy.emailHash, signature] as const;
-			return route
-				? card.swapAndBuyV2(route.executor, route.description, route.routeData, ...args, {
-						chainId,
-						value: swapValueWei,
-					})
-				: card.buyCardDirectV2(amount, ...args, { chainId });
-		}
 		return card.executeCardIntent(
 			{
 				intentId,

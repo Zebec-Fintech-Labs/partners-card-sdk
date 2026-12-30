@@ -7,15 +7,10 @@ import type {
 
 declare const session: PartnerSession, intent: PartnerOrderIntent, quote: PartnerQuote;
 const auth = intent.feeAuthorization;
-if (auth?.scheme === "EVM_CARD_V2_EIP712") {
-	BigInt(auth.nonce);
-	const layout: "DIRECT_PAYMENT_V2" | "SWAP_AND_BUY_V2" = auth.messageLayout;
+if (auth?.scheme === "EVM_CARD_INTENT_EIP712" || auth?.scheme === "SOLANA_CARD_INTENT_ED25519") {
+	const layout: "CARD_INTENT_V1" = auth.messageLayout;
 	void layout;
-}
-if (auth?.scheme === "SOLANA_CARD_V2_ED25519") {
-	const purchaseCounter = Number(auth.nextCardCounter);
-	if (Number.isSafeInteger(purchaseCounter))
-		session.confirmOrder("reload", intent.intentId, { txHash: "signature", purchaseCounter });
+	session.confirmOrder("reload", intent.intentId, { txHash: "signature" });
 }
 if (quote.netAmountAtomic && quote.feeAmountAtomic) {
 	const total: bigint = BigInt(quote.netAmountAtomic) + BigInt(quote.feeAmountAtomic);

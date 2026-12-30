@@ -1,4 +1,4 @@
-import type { EvmFeeAuthorization, EvmV2Authorization } from "./services";
+import type { EvmFeeAuthorization } from "./services";
 import type { SolanaFeeAuthorization } from "./solana-services";
 
 export type PartnerOrderOperation = "create" | "reload";
@@ -78,7 +78,7 @@ export type PartnerQuoteQuery<Operation extends PartnerOrderOperation> = QuoteQu
 			));
 
 export interface PartnerPaymentInstructions {
-	method: "fee-authorization" | "deposit" | "odyssey-contract" | "sui-contract";
+	method: "fee-authorization" | "deposit" | "sui-contract";
 	chain: string;
 	network: string;
 	tokenAddress: string;
@@ -130,9 +130,6 @@ export interface PartnerEvmAuthorization extends EvmFeeAuthorization {
 	signatureData: EvmFeeAuthorization["signatureData"] & { feeAmount: string };
 }
 
-export type PartnerEvmV2Authorization = EvmV2Authorization &
-	Pick<PartnerEvmAuthorization, "feeQuoteId" | "amount" | "signerAddress" | "signatureData">;
-
 export interface PartnerSolanaAuthorization extends SolanaFeeAuthorization {
 	intentId: string;
 	feeQuoteId?: string;
@@ -146,15 +143,6 @@ export interface PartnerSolanaAuthorization extends SolanaFeeAuthorization {
 	minReturnAmountRaw?: string;
 	validUntil?: string;
 	signerPublicKey?: string;
-}
-
-export interface PartnerSolanaV2Authorization extends Omit<
-	PartnerSolanaAuthorization,
-	"scheme" | "messageLayout"
-> {
-	scheme: "SOLANA_CARD_V2_ED25519";
-	messageLayout: "CARD_V2";
-	nextCardCounter: string;
 }
 
 export interface PartnerStellarAuthorization {
@@ -211,15 +199,11 @@ export interface PartnerOrderIntent {
 	quote?: PartnerQuote;
 	feeAuthorization?:
 		| PartnerEvmAuthorization
-		| PartnerEvmV2Authorization
-		| PartnerSolanaV2Authorization
 		| PartnerSolanaAuthorization
 		| PartnerStellarAuthorization;
 }
 
 export interface PartnerPaymentEvidence {
-	/** Required for Solana CARD_V2. Omit for CARD_INTENT_V1. */
-	purchaseCounter?: number;
 	txHash: string;
 	signature?: string;
 	blockHash?: string;
